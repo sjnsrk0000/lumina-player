@@ -114,16 +114,16 @@
       z-index: 0;
     }
     .ambient-blob {
+      scale: 1.5;
       position: absolute;
       border-radius: 50%;
-      filter: blur(68px);
       opacity: 0.34;
       transition: background 1s ease;
       will-change: transform;
     }
-    .blob-1 { width: 260px; height: 260px; top: -80px; left: -70px; background: var(--ambient-1); animation: drift1 14s ease-in-out infinite alternate; }
-    .blob-2 { width: 250px; height: 250px; bottom: 10%; right: -80px; background: var(--ambient-2); animation: drift2 18s ease-in-out infinite alternate; }
-    .blob-3 { width: 210px; height: 210px; top: 42%; left: 18%; background: var(--ambient-3); opacity: 0.18; animation: drift3 16s ease-in-out infinite alternate; }
+    .blob-1 { width: 260px; height: 260px; top: -80px; left: -70px; background: radial-gradient(closest-side, var(--ambient-1), transparent); animation: drift1 14s ease-in-out infinite alternate; }
+    .blob-2 { width: 250px; height: 250px; bottom: 10%; right: -80px; background: radial-gradient(closest-side, var(--ambient-2), transparent); animation: drift2 18s ease-in-out infinite alternate; }
+    .blob-3 { width: 210px; height: 210px; top: 42%; left: 18%; background: radial-gradient(closest-side, var(--ambient-3), transparent); opacity: 0.18; animation: drift3 16s ease-in-out infinite alternate; }
     @keyframes drift1 { to { transform: translate(30px, 36px) scale(1.1); } }
     @keyframes drift2 { to { transform: translate(-32px, -24px) scale(0.92); } }
     @keyframes drift3 { to { transform: translate(20px, -26px) scale(1.08); } }
@@ -1154,6 +1154,9 @@
     .toast.show { opacity: 1; visibility: visible; transform: translate(-50%, 0) scale(1); }
 
     .hidden { display: none !important; }
+    .track-card { backdrop-filter: none; -webkit-backdrop-filter: none; content-visibility: auto; contain-intrinsic-size: auto 70px;
+      background-image: linear-gradient(135deg, rgba(255,255,255,.07), rgba(255,255,255,.015) 45%, rgba(255,255,255,.04));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.09), 0 6px 18px rgba(0,0,0,.22); }
   </style>
 </head>
 <body>
@@ -1759,7 +1762,7 @@
           eqPreset: state.eqPreset,
           eqGains: state.eqGains
         }));
-      } catch {}
+      } catch { showToast('Не удалось сохранить библиотеку: мало места'); }
     }
 
     function ensurePlaylistCovers() {
@@ -1805,6 +1808,38 @@
       toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
     }
 
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+
+    const dbReady = new Promise((res) => {
+      try {
+        const r = indexedDB.open('arctic', 1);
+        r.onupgradeneeded = () => r.result.createObjectStore('kv');
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => res(null);
+      } catch { res(null); }
+    });
+    async function idb(key, val) {
+      const db = await dbReady;
+      if (!db) return null;
+      return new Promise((res) => {
+        try {
+          const tx = db.transaction('kv', val === undefined ? 'readonly' : 'readwrite');
+          const rq = val === undefined ? tx.objectStore('kv').get(key) : tx.objectStore('kv').put(val, key);
+          tx.oncomplete = () => res(rq.result);
+          tx.onerror = tx.onabort = () => res(null);
+        } catch { res(null); }
+      });
+    }
+
+    async function restoreFiles() {
+      for (const t of state.tracks.filter(x => x.fileKey)) {
+        const file = await idb('file_' + t.id);
+        if (file) blobCache.set('aud_' + t.id, URL.createObjectURL(file));
+        const cov = await idb('cov_' + t.id);
+        if (cov) { blobCache.set('emb_' + t.id, cov); blobCache.set('emb_data_' + t.id, cov); }
+      }
+    }
+
     function fmtTime(sec) {
       if (!sec || !isFinite(sec) || sec < 0) return '0:00';
       const m = Math.floor(sec / 60);
@@ -1839,6 +1874,29 @@
     }
 
     function updateAmbient(track) {
+      const url = getStaticCoverUrl(track);
+      if (url) {
+        const img = new Image();
+        img.onload = () => {
+          const c = document.createElement('canvas');
+          c.width = c.height = 320;
+          const x = c.getContext('2d');
+          x.drawImage(img, 0, 0, 320, 320);
+          const d = x.getImageData(0, 0, 320, 320).data;
+          let r = 0, g = 0, b = 0, sum = 0;
+          for (let i = 0; i < d.length; i += 64) {
+            const w = Math.max(d[i], d[i+1], d[i+2]) - Math.min(d[i], d[i+1], d[i+2]) + 4;
+            r += d[i] * w; g += d[i+1] * w; b += d[i+2] * w; sum += w;
+          }
+          const col = (k) => `rgb(${[r, g, b].map(v => Math.min(255, Math.round(v / sum * k))).join(',')})`;
+          blobCache.set('emb_data_' + track.id, c.toDataURL('image/jpeg', 0.85));
+          if (currentTrack()?.id !== track.id) return;
+          [1, 0.45, 1.35].forEach((k, i) => document.documentElement.style.setProperty('--ambient-' + (i + 1), col(k)));
+          syncMediaSessionAndBridge(true, 'cover');
+        };
+        img.src = url;
+        return;
+      }
       const thId = track?.coverCfg?.theme || 'white';
       const th = COVER_THEMES.find(x => x.id === thId) || COVER_THEMES[0];
       document.documentElement.style.setProperty('--ambient-1', th.ambient[0]);
@@ -1964,7 +2022,7 @@
 
     function getArtworkDataUrl(track) {
       if (!track) return '';
-      if (track.coverType === 'embedded' && blobCache.has('emb_data_' + track.id)) {
+      if (track.coverType !== 'animated' && track.coverType !== 'custom' && blobCache.has('emb_data_' + track.id)) {
         return blobCache.get('emb_data_' + track.id);
       }
       const staticUrl = getStaticCoverUrl(track);
@@ -2525,7 +2583,6 @@
 
     function nextTrack() {
       if (!state.queue.length) return;
-      if (state.repeat === 2) { loadTrack(true); return; }
       if (state.shuffle && state.queue.length > 1) {
         let n;
         do { n = Math.floor(Math.random() * state.queue.length); } while (n === state.queueIdx);
@@ -2534,6 +2591,14 @@
         state.queueIdx = (state.queueIdx + 1) % state.queue.length;
       }
       loadTrack(true);
+    }
+
+    function onTrackEnd() {
+      if (state.repeat === 2) return loadTrack(true);
+      if (state.repeat === 0 && !state.shuffle && state.queueIdx >= state.queue.length - 1) {
+        pauseNow(); seekToSeconds(0); return;
+      }
+      nextTrack();
     }
 
     function prevTrack() {
@@ -2605,9 +2670,9 @@
         <div class="track-info">
           <div class="track-title">
             ${isCurrent ? `<span class="eq-mini ${state.isPlaying ? '' : 'paused'}"><span></span><span></span><span></span></span>` : ''}
-            <span style="overflow:hidden;text-overflow:ellipsis;">${track.title}</span>
+            <span style="overflow:hidden;text-overflow:ellipsis;">${esc(track.title)}</span>
           </div>
-          <div class="track-meta">${track.artist} • ${fmtTime(track.duration)}</div>
+          <div class="track-meta">${esc(track.artist)} • ${fmtTime(track.duration)}</div>
         </div>
         <div class="track-actions">
           <button class="row-icon-btn fav-btn tactile ${isLiked ? 'liked' : ''}" aria-label="Избранное">
@@ -2745,7 +2810,7 @@
                 </span>
               </div>
               <div style="min-width:0; flex:1;">
-                <div style="font-size:18px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${pl.name}</div>
+                <div style="font-size:18px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(pl.name)}</div>
                 <div style="font-size:12px; color:var(--text-sub); margin-top:4px;">${tracks.length} трек(ов) • ${fmtTime(totalDur)}</div>
                 <button id="plChangeCoverChip" class="chip-btn glass tactile" style="margin-top:8px; padding:4px 10px; font-size:11px;">Изменить обложку</button>
               </div>
@@ -2809,7 +2874,7 @@
         card.innerHTML = `
           <div class="track-thumb">${buildPlaylistThumbHtml(pl)}</div>
           <div class="track-info">
-            <div class="track-title">${pl.name}</div>
+            <div class="track-title">${esc(pl.name)}</div>
             <div class="track-meta">${tracks.length} трек(ов) • ${fmtTime(totalDur)}</div>
           </div>
           <div class="track-actions">
@@ -2849,14 +2914,14 @@
           <label class="check-row glass">
             <input type="checkbox" value="${t.id}" ${checked} />
             <div style="min-width:0; flex:1;">
-              <div style="font-size:13px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${t.title}</div>
-              <div style="font-size:11px; color:var(--text-sub);">${t.artist}</div>
+              <div style="font-size:13px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(t.title)}</div>
+              <div style="font-size:11px; color:var(--text-sub);">${esc(t.artist)}</div>
             </div>
           </label>`;
       }).join('');
 
       openDialog(`
-        <h3 class="sheet-title" style="margin-bottom:10px;">Треки для «${pl.name}»</h3>
+        <h3 class="sheet-title" style="margin-bottom:10px;">Треки для «${esc(pl.name)}»</h3>
         <div style="max-height:50vh; overflow-y:auto; margin-bottom:12px;" class="no-scroll">${rows}</div>
         <button id="btnSavePlTracks" class="btn-primary tactile">Сохранить</button>
       `);
@@ -2904,7 +2969,7 @@
       ` : '';
 
       openDialog(`
-        <h3 class="sheet-title" style="margin-bottom:12px;">Обложка «${pl.name}»</h3>
+        <h3 class="sheet-title" style="margin-bottom:12px;">Обложка «${esc(pl.name)}»</h3>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:14px;">
           <button id="btnPlCoverGallery" class="btn-primary tactile">Из галереи</button>
           <button id="btnPlCoverRandom" class="btn-glass glass tactile">Случайная</button>
@@ -2968,7 +3033,7 @@
       const pl = state.playlists.find(p => p.id === plId);
       if (!pl) return;
       openDialog(`
-        <h3 class="sheet-title" style="margin-bottom:12px;">${pl.name}</h3>
+        <h3 class="sheet-title" style="margin-bottom:12px;">${esc(pl.name)}</h3>
         <button id="btnPlChangeCover" class="menu-row">Изменить обложку</button>
         <button id="btnPlRename" class="menu-row">Переименовать</button>
         <button id="btnPlDelete" class="menu-row danger">Удалить плейлист</button>
@@ -2977,7 +3042,7 @@
       $('btnPlRename').addEventListener('click', () => {
         openDialog(`
           <h3 class="sheet-title" style="margin-bottom:12px;">Переименовать плейлист</h3>
-          <input id="plRenInput" type="text" class="text-input" value="${pl.name.replace(/"/g, '&quot;')}" style="margin-bottom:12px;" />
+          <input id="plRenInput" type="text" class="text-input" value="${esc(pl.name)}" style="margin-bottom:12px;" />
           <button id="btnPlRenOk" class="btn-primary tactile">Сохранить</button>
         `);
         $('btnPlRenOk').addEventListener('click', () => {
@@ -3019,7 +3084,7 @@
             <img src="${getAnimThumb(p.id, DEFAULT_COVER_CFG)}" alt="" />
             <span class="anim-badge">✦</span>
           </div>
-          <span class="cover-tile-name">${p.name}</span>
+          <span class="cover-tile-name">${esc(p.name)}</span>
         `;
         btn.addEventListener('click', () => {
           state.selectedCoverPreset = p.id;
@@ -3053,7 +3118,7 @@
           btn.className = 'cover-tile glass tactile';
           btn.innerHTML = `
             <div class="cover-tile-img"><img src="${c.dataUrl}" alt="" /></div>
-            <span class="cover-tile-name">${c.name}</span>
+            <span class="cover-tile-name">${esc(c.name)}</span>
           `;
           btn.addEventListener('click', () => {
             const cur = currentTrack();
@@ -3170,9 +3235,10 @@
       for (let i = 0; i < list.length; i++) {
         const f = list[i];
         const key = `${f.name}_${f.size}`;
-        if (state.tracks.some(t => t.fileKey === key)) continue;
+        const old = state.tracks.find(t => t.fileKey === key);
+        if (old && blobCache.has('aud_' + old.id)) continue;
 
-        const id = 'loc_' + Date.now() + '_' + i;
+        const id = old ? old.id : 'loc_' + Date.now() + '_' + i;
         const id3 = await parseID3v2(f);
         const clean = f.name.replace(/\.[^/.]+$/, '');
         let artist = id3.artist || 'Неизвестный исполнитель';
@@ -3183,16 +3249,18 @@
         }
         const url = URL.createObjectURL(f);
         blobCache.set('aud_' + id, url);
+        if (await idb('file_' + id, f) === null) showToast('Мало места: файл доступен только до перезапуска');
         const dur = await readDuration(url);
 
         let coverType = 'animated', coverId = 'am_wave';
         if (id3.picBlob) {
           blobCache.set('emb_' + id, URL.createObjectURL(id3.picBlob));
           const embData = await compressImageFile(id3.picBlob, 360, 0.82);
-          if (embData) blobCache.set('emb_data_' + id, embData);
+          if (embData) { blobCache.set('emb_data_' + id, embData); await idb('cov_' + id, embData); }
           coverType = 'embedded'; coverId = null;
         }
 
+        if (old) state.tracks = state.tracks.filter(t => t !== old);
         state.tracks.unshift({
           id, fileKey: key, title, artist, album: id3.album || 'Локальные',
           duration: dur, isDemo: false, coverType, coverId, coverCfg: { ...DEFAULT_COVER_CFG }
@@ -3217,7 +3285,11 @@
         let added = 0;
         arr.forEach((item, idx) => {
           const id = item.id || ('and_' + Date.now() + '_' + idx);
-          if (state.tracks.some(t => t.id === id || (item.audioUrl && t.audioUrl === item.audioUrl))) return;
+          const old = state.tracks.find(t => t.id === id || (item.audioUrl && t.audioUrl === item.audioUrl));
+          if (old) {
+            if (item.coverDataUrl && old.coverType !== 'custom') { old.coverType = 'url'; old.coverUrl = item.coverDataUrl; }
+            return;
+          }
           state.tracks.unshift({
             id,
             title: item.title || 'Без названия',
@@ -3542,7 +3614,7 @@
 
     function openAddToPlaylistDialog(trackId) {
       const rows = state.playlists.length
-        ? state.playlists.map(p => `<button class="menu-row glass add-pl-pick" data-pid="${p.id}" style="margin-bottom:6px; justify-content:space-between;"><span>${p.name}</span><span style="color:var(--text-sub); font-size:12px;">${p.trackIds.length}</span></button>`).join('')
+        ? state.playlists.map(p => `<button class="menu-row glass add-pl-pick" data-pid="${p.id}" style="margin-bottom:6px; justify-content:space-between;"><span>${esc(p.name)}</span><span style="color:var(--text-sub); font-size:12px;">${p.trackIds.length}</span></button>`).join('')
         : `<div class="empty-state" style="padding:16px;">Нет плейлистов</div>`;
       openDialog(`<h3 class="sheet-title" style="margin-bottom:12px;">Добавить в плейлист</h3>${rows}<button id="btnQuickPl" class="btn-primary tactile" style="margin-top:8px;">+ Новый плейлист</button>`);
       document.querySelectorAll('.add-pl-pick').forEach(b => b.addEventListener('click', () => {
@@ -3607,7 +3679,7 @@
       showToast('Обложка применена ко всем трекам');
     });
 
-    audio.addEventListener('ended', nextTrack);
+    audio.addEventListener('ended', onTrackEnd);
     audio.addEventListener('loadedmetadata', () => {
       const t = currentTrack();
       if (t && !t.isDemo && isFinite(audio.duration) && audio.duration > 0) {
@@ -3632,6 +3704,9 @@
 
     let smoothBass = 0, smoothAmp = 0.28, animTime = 0, lastNow = performance.now();
 
+    let scrollAt = -1000, skipFrame = false;
+    document.addEventListener('scroll', () => { scrollAt = performance.now(); }, { capture: true, passive: true });
+
     function loop(now) {
       const dt = Math.min((now - lastNow) / 1000, 0.05);
       lastNow = now;
@@ -3640,7 +3715,7 @@
 
       if (state.isPlaying && cur?.isDemo) {
         state.demoTime += dt * state.speed;
-        if (state.demoTime >= cur.duration) nextTrack();
+        if (state.demoTime >= cur.duration) onTrackEnd();
       }
 
       const dur = getTrackDuration();
@@ -3651,6 +3726,9 @@
         $('curTime').textContent = fmtTime(curT);
         $('miniProgress').style.width = `${(progress * 100).toFixed(2)}%`;
       }
+
+      // во время прокрутки рисуем через кадр
+      if (performance.now() - scrollAt < 150 && (skipFrame = !skipFrame)) { requestAnimationFrame(loop); return; }
 
       let rawBass = 0;
       if (state.isPlaying && analyser && freqBins) {
@@ -3691,8 +3769,9 @@
     /* =========================================================================
        16. ЗАПУСК
        ========================================================================= */
-    window.onload = () => {
+    window.onload = async () => {
       loadState();
+      await restoreFiles();
       setupMediaSessionHandlers();
       state.queue = state.tracks.map(t => t.id);
       state.queueIdx = 0;
