@@ -1,0 +1,41 @@
+name: Build Lumina Player APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unpack Android project and apply index.html
+        run: |
+          unzip -o lumina-player-android.zip
+          if [ -f index.html ]; then
+            cp -f index.html app/src/main/assets/index.html
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload LuminaPlayer APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuminaPlayer-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
