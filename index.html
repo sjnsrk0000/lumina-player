@@ -2657,4 +2657,1431 @@
           state.bag = state.queue.filter((x, i) => i !== state.queueIdx);
           for (let i = state.bag.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [state.bag[i], state.bag[j]] = [state.bag[j], state.bag[i]]; }
         }
-        state.queueIdx = Math.max(0, 
+        state.queueIdx = Math.max(0, state.queue.indexOf(state.bag.pop()));
+      } else {
+        state.queueIdx = (state.queueIdx + 1) % state.queue.length;
+      }
+      loadTrack(true);
+    }
+
+    function onTrackEnd() {
+      if (state.repeat === 2) return loadTrack(true);
+      if (state.repeat === 0 && !state.upNext.length && (state.shuffle ? state.bag && !state.bag.length : state.queueIdx >= state.queue.length - 1)) {
+        pauseNow(); seekToSeconds(0); return;
+      }
+      nextTrack();
+    }
+
+    function prevTrack() {
+      if (!state.queue.length) return;
+      const cur = currentTrack();
+      const now = Date.now();
+      const curTime = getTrackCurrentTime();
+      const isSecondTap = (lastPrevTrackId === cur?.id && (now - lastPrevTapAt) < 3500);
+
+      // Первое нажатие возвращает к началу текущей песни;
+      // второе нажатие (или если трек уже в самом начале) переключает на предыдущую (по кругу с 1-й на последнюю)
+      if (!isSecondTap && curTime > 0.35) {
+        seekToSeconds(0);
+        lastPrevTapAt = now;
+        lastPrevTrackId = cur?.id || null;
+        return;
+      }
+
+      lastPrevTapAt = 0;
+      lastPrevTrackId = null;
+      state.queueIdx = (state.queueIdx - 1 + state.queue.length) % state.queue.length;
+      loadTrack(true);
+    }
+
+    function playFromList(ids, startId, ctxName) {
+      if (!ids.length) return;
+      state.queue = [...ids];
+      state.bag = null;
+      state.contextName = ctxName;
+      state.queueIdx = Math.max(0, state.queue.indexOf(startId));
+      loadTrack(true);
+    }
+
+    function toggleFavorite(id) {
+      if (state.favorites.has(id)) state.favorites.delete(id);
+      else state.favorites.add(id);
+      saveState();
+      syncFavBtn();
+      refreshActiveViews();
+    }
+
+    function refreshActiveViews() {
+      if (state.tab === 'library') renderTrackList();
+      else if (state.tab === 'playlists') renderPlaylistsTab();
+    }
+
+    /* =========================================================================
+       10. ЕДИНЫЙ КОМПОНЕНТ КАРТОЧКИ ТРЕКА (ДЛЯ ГЛАВНОЙ И ПЛЕЙЛИСТОВ — ПУНКТ 5)
+       ========================================================================= */
+    function createTrackCard(track, listIds, ctxName, playlistId = null) {
+      const cur = currentTrack();
+      const isCurrent = cur && cur.id === track.id;
+      const isLiveAnim = isCurrent && state.isPlaying && track.coverType === 'animated';
+      const isLiked = state.favorites.has(track.id);
+
+      const card = document.createElement('div');
+      card.className = `track-card glass tactile-row ${isCurrent ? 'playing' : ''}`;
+
+      let thumbHtml = '';
+      if (isLiveAnim) {
+        thumbHtml = `<canvas width="100" height="100" class="live-list-canvas"></canvas>`;
+      } else if (track.coverType === 'animated') {
+        thumbHtml = `<img src="${getAnimThumb(track.coverId || 'am_wave', track.coverCfg)}" alt="" /><span class="anim-badge">✦</span>`;
+      } else {
+        thumbHtml = `<img src="${getStaticCoverUrl(track) || getAnimThumb('liquid_glass', DEFAULT_COVER_CFG)}" alt="" />`;
+      }
+
+      card.innerHTML = `
+        <div class="track-thumb">${thumbHtml}</div>
+        <div class="track-info">
+          <div class="track-title">
+            ${isCurrent ? `<span class="eq-mini ${state.isPlaying ? '' : 'paused'}"><span></span><span></span><span></span></span>` : ''}
+            <span style="overflow:hidden;text-overflow:ellipsis;">${esc(track.title)}</span>
+          </div>
+          <div class="track-meta">${esc(track.artist)} • ${fmtTime(track.duration)}</div>
+        </div>
+        <div class="track-actions">
+          <button class="row-icon-btn fav-btn tactile ${isLiked ? 'liked' : ''}" aria-label="Избранное">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="${isLiked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2">
+              <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path>
+            </svg>
+          </button>
+          <button class="row-icon-btn more-btn tactile" aria-label="Меню">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
+              <circle cx="12" cy="5" r="1.8"></circle><circle cx="12" cy="12" r="1.8"></circle><circle cx="12" cy="19" r="1.8"></circle>
+            </svg>
+          </button>
+        </div>
+      `;
+
+      if (isLiveAnim) activeListCanvas = card.querySelector('.live-list-canvas');
+
+      card.addEventListener('click', (e) => {
+        if (e.target.closest('.fav-btn') || e.target.closest('.more-btn')) return;
+        playFromList(listIds, track.id, ctxName);
+      });
+      card.querySelector('.fav-btn').addEventListener('click', (e) => {
+        e.currentTarget.classList.remove('fav-pop');
+        void e.currentTarget.offsetWidth;
+        e.currentTarget.classList.add('fav-pop');
+        toggleFavorite(track.id);
+      });
+      card.querySelector('.more-btn').addEventListener('click', () => openTrackMenu(track.id, playlistId));
+
+      return card;
+    }
+
+    function renderTrackList() {
+      $('countAll').textContent = state.tracks.length;
+      $('countFav').textContent = state.tracks.filter(t => state.favorites.has(t.id)).length;
+
+      let list = sortTracks([...state.tracks]);
+      if (state.libFilter === 'fav') list = list.filter(t => state.favorites.has(t.id));
+      if (state.searchQuery.trim()) {
+        const q = state.searchQuery.toLowerCase();
+        list = list.filter(t => t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q));
+      }
+
+      const wrap = $('trackList');
+      activeListCanvas = null;
+
+      if (!list.length) {
+        wrap.innerHTML = `<div class="empty-state">${state.libFilter === 'fav' ? 'В избранном пока нет песен.<br>Нажми ♥ на любом треке.' : 'Ничего не найдено.'}</div>`;
+        return;
+      }
+
+      wrap.innerHTML = '';
+      wrap.appendChild(sortChip());
+      const ids = list.map(x => x.id);
+      const ctx = state.libFilter === 'fav' ? 'Избранное' : 'Все песни';
+      list.forEach(t => wrap.appendChild(createTrackCard(t, ids, ctx, null)));
+    }
+
+    /* =========================================================================
+       11. ПЛЕЙЛИСТЫ — ПОЛНЫЙ РЕДИЗАЙН (ПУНКТ 5)
+       ========================================================================= */
+    function getPlaylistCoverUrl(pl) {
+      if (!pl || !pl.cover) return '';
+      if (pl.cover.type === 'custom') {
+        if (pl.cover.dataUrl) return pl.cover.dataUrl;
+        const found = state.customCovers.find(c => c.id === pl.cover.customId);
+        if (found) return found.dataUrl;
+      }
+      if (pl.cover.type === 'url' && pl.cover.url) {
+        return pl.cover.url;
+      }
+      if (pl.cover.type === 'preset') {
+        return getAnimThumb(pl.cover.presetId || 'am_wave', pl.cover.cfg || DEFAULT_COVER_CFG);
+      }
+      return '';
+    }
+
+    function buildPlaylistThumbHtml(pl) {
+      const explicitUrl = getPlaylistCoverUrl(pl);
+      if (explicitUrl) {
+        return `<img src="${explicitUrl}" alt="" />`;
+      }
+      const tracks = pl.trackIds.map(id => getTrack(id)).filter(Boolean);
+      if (!tracks.length) {
+        return `<img src="${getAnimThumb('liquid_glass', DEFAULT_COVER_CFG)}" alt="" />`;
+      }
+      if (tracks.length < 4) {
+        const t = tracks[0];
+        const url = t.coverType === 'animated'
+          ? getAnimThumb(t.coverId || 'am_wave', t.coverCfg)
+          : (getStaticCoverUrl(t) || getAnimThumb('liquid_glass', DEFAULT_COVER_CFG));
+        return `<img src="${url}" alt="" />`;
+      }
+      const imgs = tracks.slice(0, 4).map(t => {
+        const url = t.coverType === 'animated'
+          ? getAnimThumb(t.coverId || 'am_wave', t.coverCfg)
+          : (getStaticCoverUrl(t) || getAnimThumb('liquid_glass', DEFAULT_COVER_CFG));
+        return `<img src="${url}" alt="" />`;
+      }).join('');
+      return `<div class="pl-collage">${imgs}</div>`;
+    }
+
+    function renderPlaylistsTab() {
+      const area = $('playlistsArea');
+      const createBtn = $('btnNewPlaylist');
+      const headerTitle = $('playlistsHeaderTitle');
+      activeListCanvas = null;
+
+      // РЕЖИМ ДЕТАЛЬНОГО ПРОСМОТРА ПЛЕЙЛИСТА
+      if (state.openPlaylistId) {
+        const pl = state.playlists.find(p => p.id === state.openPlaylistId);
+        if (!pl) { state.openPlaylistId = null; renderPlaylistsTab(); return; }
+
+        // Скрываем кнопку "+ Создать плейлист" внутри плейлиста!
+        createBtn.style.display = 'none';
+        headerTitle.textContent = pl.name;
+
+        const tracks = pl.trackIds.map(id => getTrack(id)).filter(Boolean);
+        const ids = tracks.map(t => t.id);
+        const totalDur = tracks.reduce((s, t) => s + (t.duration || 0), 0);
+
+        area.innerHTML = `
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;">
+            <button id="plBackBtn" class="chip-btn glass tactile">← Плейлисты</button>
+            <button id="plAddTracksBtn" class="chip-btn active tactile">+ Добавить треки</button>
+          </div>
+          <div class="pl-detail-hero glass">
+            <div class="pl-detail-top">
+              <div id="plDetailCoverBtn" class="pl-detail-cover tactile" title="Изменить обложку">
+                ${buildPlaylistThumbHtml(pl)}
+                <span class="pl-cover-edit-badge" aria-hidden="true">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+                    <circle cx="12" cy="13" r="4"></circle>
+                  </svg>
+                </span>
+              </div>
+              <div style="min-width:0; flex:1;">
+                <div style="font-size:18px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(pl.name)}</div>
+                <div style="font-size:12px; color:var(--text-sub); margin-top:4px;">${trk(tracks.length)} • ${fmtTime(totalDur)}</div>
+                <button id="plChangeCoverChip" class="chip-btn glass tactile" style="margin-top:8px; padding:4px 10px; font-size:11px;">Изменить обложку</button>
+              </div>
+            </div>
+            <div class="pl-detail-actions">
+              <button id="plPlayAllBtn" class="btn-primary tactile">▶ Слушать</button>
+              <button id="plShuffleBtn" class="btn-glass glass tactile">⇄ Перемешать</button>
+            </div>
+          </div>
+          <div id="plTrackItems"></div>
+        `;
+
+        $('plBackBtn').addEventListener('click', () => {
+          state.openPlaylistId = null;
+          renderPlaylistsTab();
+        });
+        $('plDetailCoverBtn').addEventListener('click', () => openPlaylistCoverPicker(pl.id));
+        $('plChangeCoverChip').addEventListener('click', () => openPlaylistCoverPicker(pl.id));
+        $('plAddTracksBtn').addEventListener('click', () => openAddTracksChecklist(pl.id));
+        $('plPlayAllBtn').addEventListener('click', () => {
+          if (!ids.length) { showToast('Плейлист пуст'); return; }
+          state.shuffle = false;
+          $('btnShuffle').classList.remove('active');
+          playFromList(ids, ids[0], pl.name);
+        });
+        $('plShuffleBtn').addEventListener('click', () => {
+          if (!ids.length) { showToast('Плейлист пуст'); return; }
+          state.shuffle = true;
+          $('btnShuffle').classList.add('active');
+          const rnd = ids[Math.floor(Math.random() * ids.length)];
+          playFromList(ids, rnd, pl.name);
+        });
+
+        const box = $('plTrackItems');
+        if (!tracks.length) {
+          box.innerHTML = `<div class="empty-state">В плейлисте пока нет треков.<br>Нажми «+ Добавить треки».</div>`;
+        } else {
+          // Рендерим песни внутри плейлиста через ТОТ ЖЕ createTrackCard()!
+          tracks.forEach(t => box.appendChild(createTrackCard(t, ids, pl.name, pl.id)));
+        }
+        return;
+      }
+
+      // РЕЖИМ СПИСКА ПЛЕЙЛИСТОВ
+      createBtn.style.display = 'inline-flex';
+      headerTitle.textContent = 'Плейлисты';
+
+      if (!state.playlists.length) {
+        area.innerHTML = `<div class="empty-state">У тебя пока нет плейлистов.<br>Нажми «+ Создать плейлист» сверху.</div>`;
+        return;
+      }
+
+      area.innerHTML = '';
+      state.playlists.forEach(pl => {
+        const tracks = pl.trackIds.map(id => getTrack(id)).filter(Boolean);
+        const ids = tracks.map(t => t.id);
+        const totalDur = tracks.reduce((s, t) => s + (t.duration || 0), 0);
+
+        const card = document.createElement('div');
+        card.className = 'track-card glass tactile-row';
+        card.innerHTML = `
+          <div class="track-thumb">${buildPlaylistThumbHtml(pl)}</div>
+          <div class="track-info">
+            <div class="track-title">${esc(pl.name)}</div>
+            <div class="track-meta">${trk(tracks.length)} • ${fmtTime(totalDur)}</div>
+          </div>
+          <div class="track-actions">
+            <button class="row-play-btn pl-quick-play tactile" aria-label="Слушать">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            </button>
+            <button class="row-icon-btn pl-more tactile" aria-label="Опции">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
+                <circle cx="12" cy="5" r="1.8"></circle><circle cx="12" cy="12" r="1.8"></circle><circle cx="12" cy="19" r="1.8"></circle>
+              </svg>
+            </button>
+          </div>
+        `;
+
+        card.addEventListener('click', (e) => {
+          if (e.target.closest('.pl-quick-play') || e.target.closest('.pl-more')) return;
+          state.openPlaylistId = pl.id;
+          pushNavHistory();
+          renderPlaylistsTab();
+        });
+        card.querySelector('.pl-quick-play').addEventListener('click', () => {
+          if (!ids.length) { showToast('Плейлист пуст'); return; }
+          playFromList(ids, ids[0], pl.name);
+        });
+        card.querySelector('.pl-more').addEventListener('click', () => openPlaylistOptions(pl.id));
+
+        area.appendChild(card);
+      });
+    }
+
+    function openAddTracksChecklist(plId) {
+      const pl = state.playlists.find(p => p.id === plId);
+      if (!pl) return;
+      const rows = state.tracks.map(t => {
+        const checked = pl.trackIds.includes(t.id) ? 'checked' : '';
+        return `
+          <label class="check-row glass">
+            <input type="checkbox" value="${t.id}" ${checked} />
+            <div style="min-width:0; flex:1;">
+              <div style="font-size:13px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(t.title)}</div>
+              <div style="font-size:11px; color:var(--text-sub);">${esc(t.artist)}</div>
+            </div>
+          </label>`;
+      }).join('');
+
+      openDialog(`
+        <h3 class="sheet-title" style="margin-bottom:10px;">Треки для «${esc(pl.name)}»</h3>
+        <div style="max-height:50vh; overflow-y:auto; margin-bottom:12px;" class="no-scroll">${rows}</div>
+        <button id="btnSavePlTracks" class="btn-primary tactile">Сохранить</button>
+      `);
+
+      $('btnSavePlTracks').addEventListener('click', () => {
+        const checked = Array.from(document.querySelectorAll('#dialogBody input[type="checkbox"]:checked')).map(i => i.value);
+        pl.trackIds = checked;
+        saveState();
+        closeSheets();
+        renderPlaylistsTab();
+        showToast('Плейлист обновлён');
+      });
+    }
+
+    function openPlaylistCoverPicker(plId) {
+      const pl = state.playlists.find(p => p.id === plId);
+      if (!pl) return;
+
+      // Встроенные обложки (стили x цветовые темы)
+      const builtInOptions = [];
+      ANIM_PRESETS.forEach(p => {
+        COVER_THEMES.forEach(th => {
+          builtInOptions.push({
+            presetId: p.id,
+            themeId: th.id,
+            cfg: { ...DEFAULT_COVER_CFG, theme: th.id },
+            thumb: getAnimThumb(p.id, { ...DEFAULT_COVER_CFG, theme: th.id })
+          });
+        });
+      });
+
+      const builtInHtml = builtInOptions.map((opt, idx) => {
+        const isSel = pl.cover?.type === 'preset' && pl.cover.presetId === opt.presetId && pl.cover.cfg?.theme === opt.themeId;
+        return `<button class="pl-cover-opt pl-pick-builtin tactile ${isSel ? 'selected' : ''}" data-bidx="${idx}" aria-label="${opt.presetId}"><img src="${opt.thumb}" alt="" /></button>`;
+      }).join('');
+
+      const customHtml = state.customCovers.length ? `
+        <div class="section-label" style="margin-top:10px;">Загруженные фото</div>
+        <div class="pl-cover-picker-grid">
+          ${state.customCovers.map(c => {
+            const isSel = pl.cover?.type === 'custom' && pl.cover.customId === c.id;
+            return `<button class="pl-cover-opt pl-pick-custom tactile ${isSel ? 'selected' : ''}" data-cid="${c.id}"><img src="${c.dataUrl}" alt="" /></button>`;
+          }).join('')}
+        </div>
+      ` : '';
+
+      openDialog(`
+        <h3 class="sheet-title" style="margin-bottom:12px;">Обложка «${esc(pl.name)}»</h3>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:14px;">
+          <button id="btnPlCoverGallery" class="btn-primary tactile">Из галереи</button>
+          <button id="btnPlCoverRandom" class="btn-glass glass tactile">Случайная</button>
+        </div>
+        <div style="max-height:46vh; overflow-y:auto; padding-right:2px;" class="no-scroll">
+          ${customHtml}
+          <div class="section-label">Встроенные обложки</div>
+          <div class="pl-cover-picker-grid">${builtInHtml}</div>
+          <button id="btnPlCoverAuto" class="menu-row glass" style="margin-top:4px; justify-content:center; font-size:13px;">Автоколлаж из треков</button>
+        </div>
+      `);
+
+      $('btnPlCoverGallery').addEventListener('click', () => {
+        state.pendingPlaylistCoverId = pl.id;
+        $('playlistCoverInput').click();
+      });
+
+      $('btnPlCoverRandom').addEventListener('click', () => {
+        pl.cover = createRandomPlaylistCover();
+        saveState();
+        closeSheets();
+        renderPlaylistsTab();
+        showToast('Случайная обложка установлена');
+      });
+
+      document.querySelectorAll('.pl-pick-builtin').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const opt = builtInOptions[Number(btn.dataset.bidx)];
+          if (!opt) return;
+          pl.cover = { type: 'preset', presetId: opt.presetId, cfg: { ...opt.cfg } };
+          saveState();
+          closeSheets();
+          renderPlaylistsTab();
+          showToast('Обложка плейлиста обновлена');
+        });
+      });
+
+      document.querySelectorAll('.pl-pick-custom').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const cid = btn.dataset.cid;
+          const found = state.customCovers.find(c => c.id === cid);
+          if (!found) return;
+          pl.cover = { type: 'custom', customId: found.id, dataUrl: found.dataUrl };
+          saveState();
+          closeSheets();
+          renderPlaylistsTab();
+          showToast('Обложка плейлиста обновлена');
+        });
+      });
+
+      $('btnPlCoverAuto').addEventListener('click', () => {
+        pl.cover = { type: 'auto' };
+        saveState();
+        closeSheets();
+        renderPlaylistsTab();
+        showToast('Включён автоколлаж из треков');
+      });
+    }
+
+    function openPlaylistOptions(plId) {
+      const pl = state.playlists.find(p => p.id === plId);
+      if (!pl) return;
+      openDialog(`
+        <h3 class="sheet-title" style="margin-bottom:12px;">${esc(pl.name)}</h3>
+        <button id="btnPlChangeCover" class="menu-row">Изменить обложку</button>
+        <button id="btnPlRename" class="menu-row">Переименовать</button>
+        <button id="btnPlDelete" class="menu-row danger">Удалить плейлист</button>
+      `);
+      $('btnPlChangeCover').addEventListener('click', () => openPlaylistCoverPicker(plId));
+      $('btnPlRename').addEventListener('click', () => {
+        openDialog(`
+          <h3 class="sheet-title" style="margin-bottom:12px;">Переименовать плейлист</h3>
+          <input id="plRenInput" type="text" class="text-input" value="${esc(pl.name)}" style="margin-bottom:12px;" />
+          <button id="btnPlRenOk" class="btn-primary tactile">Сохранить</button>
+        `);
+        $('btnPlRenOk').addEventListener('click', () => {
+          const v = $('plRenInput').value.trim();
+          if (v) { pl.name = v; saveState(); renderPlaylistsTab(); showToast('Переименовано'); }
+          closeSheets();
+        });
+      });
+      $('btnPlDelete').addEventListener('click', () => {
+        state.playlists = state.playlists.filter(p => p.id !== plId);
+        if (state.openPlaylistId === plId) state.openPlaylistId = null;
+        saveState(); closeSheets(); renderPlaylistsTab(); showToast('Плейлист удалён');
+      });
+    }
+
+    /* =========================================================================
+       12. ВКЛАДКА ОБЛОЖКИ (СТРОГО ВЕРТИКАЛЬНАЯ СЕТКА 2 КОЛОНКИ — ПУНКТ 4)
+       ========================================================================= */
+    function renderCoversTab() {
+      const area = $('coversArea');
+      area.innerHTML = `
+        <div class="section-label">Анимированные стили и фото</div>
+        <div class="covers-grid-2" id="coversGrid"></div>
+        <div class="control-card glass" style="margin-bottom:16px;">
+          <div style="font-size:14px; font-weight:700; margin-bottom:4px;">Настроить и применить</div>
+          <div style="font-size:12px; color:var(--text-sub); margin-bottom:12px;">Настрой частоту, амплитуду, толщину и свечение выбранного стиля для текущего трека или всей медиатеки.</div>
+          <button id="btnCovOpenEditor" class="btn-primary tactile">Открыть редактор обложки</button>
+        </div>
+        ${state.customCovers.length ? `<div class="section-label">Загруженные фото</div><div class="covers-grid-2" id="customCoversGrid"></div>` : ''}
+      `;
+
+      const grid = $('coversGrid');
+      ANIM_PRESETS.forEach(p => {
+        const isSel = state.selectedCoverPreset === p.id;
+        const btn = document.createElement('button');
+        btn.className = `cover-tile glass tactile ${isSel ? 'selected' : ''}`;
+        btn.innerHTML = `
+          <div class="cover-tile-img">
+            <img src="${getAnimThumb(p.id, DEFAULT_COVER_CFG)}" alt="" />
+            <span class="anim-badge">✦</span>
+          </div>
+          <span class="cover-tile-name">${esc(p.name)}</span>
+        `;
+        btn.addEventListener('click', () => {
+          state.selectedCoverPreset = p.id;
+          openCoverEditor(p.id);
+        });
+        grid.appendChild(btn);
+      });
+
+      // 6-я плитка: Загрузить свою картинку
+      const upTile = document.createElement('button');
+      upTile.className = 'cover-tile glass tactile';
+      upTile.innerHTML = `
+        <div class="cover-tile-img" style="flex-direction:column; gap:6px; color:var(--text-sub);">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line>
+          </svg>
+          <span style="font-size:11px; font-weight:600;">Из галереи</span>
+        </div>
+        <span class="cover-tile-name">Загрузить свою картинку</span>
+      `;
+      upTile.addEventListener('click', () => $('coverImageInput').click());
+      grid.appendChild(upTile);
+
+      $('btnCovOpenEditor').addEventListener('click', () => openCoverEditor(state.selectedCoverPreset));
+
+      if (state.customCovers.length) {
+        const cGrid = $('customCoversGrid');
+        state.customCovers.forEach(c => {
+          const btn = document.createElement('button');
+          btn.className = 'cover-tile glass tactile';
+          btn.innerHTML = `
+            <div class="cover-tile-img"><img src="${c.dataUrl}" alt="" /></div>
+            <span class="cover-tile-name">${esc(c.name)}</span>
+          `;
+          btn.addEventListener('click', () => {
+            const cur = currentTrack();
+            if (!cur) return;
+            cur.coverType = 'custom';
+            cur.coverId = c.id;
+            saveState();
+            syncCoversDOM();
+            refreshActiveViews();
+            syncMediaSessionAndBridge(true);
+            showToast(`Обложка применена к «${cur.title}»`);
+          });
+          cGrid.appendChild(btn);
+        });
+      }
+    }
+
+    const editorTrack = () => getTrack(state.editorTrackId) || currentTrack();
+
+    function refreshCover(t) {
+      t.userCover = true;
+      thumbCache.clear();
+      notifArtCache.clear();
+      saveState(); updateAmbient(currentTrack()); syncCoversDOM(); refreshActiveViews(); syncMediaSessionAndBridge(true, 'cover');
+    }
+
+    function renderEditorCovers() {
+      const box = $('edCovers'), t = editorTrack();
+      if (!t) return;
+      box.innerHTML = '';
+      const tile = (label, img, active, onClick) => {
+        const b = document.createElement('button');
+        b.className = 'ed-cover tactile' + (active ? ' active' : '');
+        b.setAttribute('aria-label', label);
+        if (img) b.style.backgroundImage = `url("${img}")`; else b.textContent = label;
+        b.addEventListener('click', onClick);
+        box.appendChild(b);
+      };
+      const apply = (type, id) => { t.coverType = type; t.coverId = id; refreshCover(t); closeSheets(); showToast('Обложка применена'); };
+      const emb = blobCache.get('emb_' + t.id);
+      const original = emb || t.coverUrl;
+      if (original) tile('Оригинал', original, false, () => apply(emb ? 'embedded' : 'url', null));
+      tile('Из галереи', '', false, () => $('coverImageInput').click());
+      ANIM_PRESETS.forEach(p => tile(p.name, getAnimThumb(p.id, state.editorDraft), p.id === state.editorPresetId, () => {
+        state.editorPresetId = p.id;
+        $('editorSub').textContent = p.name;
+        renderEditorCovers();
+      }));
+      state.customCovers.forEach(c => tile(c.name, c.dataUrl, t.coverType === 'custom' && t.coverId === c.id, () => apply('custom', c.id)));
+    }
+
+    function openCoverEditor(presetId, trackId) {
+      state.editorTrackId = trackId || currentTrack()?.id || null;
+      const cur = editorTrack();
+      state.editorPresetId = presetId || (cur?.coverType === 'animated' ? cur.coverId : 'liquid_glass');
+      state.editorDraft = { ...DEFAULT_COVER_CFG, ...(cur?.coverCfg || {}) };
+      const pObj = ANIM_PRESETS.find(x => x.id === state.editorPresetId);
+      $('editorSub').textContent = pObj ? pObj.name : 'Анимированная обложка';
+      syncEditorUI();
+      renderEditorCovers();
+      openSheet('sheetCoverEditor');
+    }
+
+    function syncEditorUI() {
+      const d = state.editorDraft;
+      const sw = $('edSwatches');
+      sw.innerHTML = '';
+      COVER_THEMES.forEach(th => {
+        const b = document.createElement('button');
+        b.className = `swatch-btn glass tactile ${d.theme === th.id ? 'active' : ''}`;
+        b.innerHTML = `<span class="swatch-dot" style="background:${th.hex}; box-shadow:0 0 8px ${th.hex}88;"></span><span>${th.name}</span>`;
+        b.addEventListener('click', () => { d.theme = th.id; syncEditorUI(); renderEditorCovers(); });
+        sw.appendChild(b);
+      });
+      $('edFreq').value = d.freq;   $('edFreqVal').textContent = `${Number(d.freq).toFixed(1)}x`;
+      $('edAmp').value = d.amp;     $('edAmpVal').textContent = `${Math.round(d.amp * 100)}%`;
+      $('edThick').value = d.thick; $('edThickVal').textContent = `${Number(d.thick).toFixed(1)}px`;
+      $('edSpeed').value = d.speed; $('edSpeedVal').textContent = `${Number(d.speed).toFixed(1)}x`;
+      $('edGlow').value = d.glow;   $('edGlowVal').textContent = `${Math.round(d.glow * 100)}%`;
+    }
+
+    /* =========================================================================
+       13. ИМПОРТ ФАЙЛОВ, ID3v2 ПАРСЕР И ANDROID BRIDGE (ПУНКТ 2)
+       ========================================================================= */
+    const AUDIO_RE = /\.(mp3|wav|ogg|m4a|flac)$/i;
+
+    async function parseID3v2(file) {
+      const res = { title: null, artist: null, album: null, picBlob: null };
+      try {
+        const buf = await file.slice(0, Math.min(file.size, 1500000)).arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        const view = new DataView(buf);
+        if (bytes.length < 10 || bytes[0] !== 0x49 || bytes[1] !== 0x44 || bytes[2] !== 0x33) return res;
+        const ver = bytes[3];
+        const tagSize = ((bytes[6] & 0x7f) << 21) | ((bytes[7] & 0x7f) << 14) | ((bytes[8] & 0x7f) << 7) | (bytes[9] & 0x7f);
+        let off = 10, lim = Math.min(10 + tagSize, bytes.length);
+
+        const dec = (arr, enc) => {
+          try {
+            if (enc === 1 || enc === 2) return new TextDecoder(enc === 1 ? 'utf-16' : 'utf-16be').decode(arr).replace(/\0/g, '').trim();
+            if (enc === 3) return new TextDecoder('utf-8').decode(arr).replace(/\0/g, '').trim();
+            return new TextDecoder('iso-8859-1').decode(arr).replace(/\0/g, '').trim();
+          } catch { return ''; }
+        };
+
+        while (off + 10 <= lim) {
+          const id = String.fromCharCode(bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]);
+          if (!/^[A-Z0-9]{4}$/.test(id)) break;
+          const sz = ver === 4
+            ? ((bytes[off + 4] & 0x7f) << 21) | ((bytes[off + 5] & 0x7f) << 14) | ((bytes[off + 6] & 0x7f) << 7) | (bytes[off + 7] & 0x7f)
+            : view.getUint32(off + 4, false);
+          if (sz <= 0 || off + 10 + sz > bytes.length) break;
+          const data = bytes.subarray(off + 10, off + 10 + sz);
+
+          if (id === 'TIT2' && !res.title) res.title = dec(data.subarray(1), data[0]);
+          else if (id === 'TPE1' && !res.artist) res.artist = dec(data.subarray(1), data[0]);
+          else if (id === 'TALB' && !res.album) res.album = dec(data.subarray(1), data[0]);
+          else if (id === 'APIC' && !res.picBlob) {
+            const enc = data[0];
+            let p = 1, me = p;
+            while (me < data.length && data[me] !== 0) me++;
+            const mime = new TextDecoder('iso-8859-1').decode(data.subarray(p, me)) || 'image/jpeg';
+            p = me + 2;
+            if (enc === 1 || enc === 2) { while (p + 1 < data.length && !(data[p] === 0 && data[p + 1] === 0)) p += 2; p += 2; }
+            else { while (p < data.length && data[p] !== 0) p++; p += 1; }
+            if (p < data.length) res.picBlob = new Blob([data.subarray(p)], { type: mime });
+          }
+          off += 10 + sz;
+        }
+      } catch {}
+      return res;
+    }
+
+    function readDuration(url) {
+      return new Promise(r => {
+        const a = new Audio(); a.preload = 'metadata';
+        const done = (v) => { a.src = ''; r(v || 0); };
+        a.onloadedmetadata = () => done(isFinite(a.duration) ? a.duration : 0);
+        a.onerror = () => done(0);
+        setTimeout(() => done(0), 2000);
+        a.src = url;
+      });
+    }
+
+    async function ingestAudioFiles(files) {
+      const list = Array.from(files).filter(f => AUDIO_RE.test(f.name) || (f.type && f.type.startsWith('audio/')));
+      if (!list.length) { showToast('Аудиофайлы не найдены'); return; }
+      let added = 0;
+
+      for (let i = 0; i < list.length; i++) {
+        const f = list[i];
+        const key = `${f.name}_${f.size}`;
+        const old = state.tracks.find(t => t.fileKey === key);
+        if (old && blobCache.has('aud_' + old.id)) continue;
+
+        const id = old ? old.id : 'loc_' + Date.now() + '_' + i;
+        const id3 = await parseID3v2(f);
+        const clean = f.name.replace(/\.[^/.]+$/, '');
+        let artist = id3.artist || 'Неизвестный исполнитель';
+        let title = id3.title || clean;
+        if (!id3.title && !id3.artist && clean.includes(' - ')) {
+          const parts = clean.split(' - ');
+          artist = parts[0].trim(); title = parts.slice(1).join(' - ').trim();
+        }
+        const url = URL.createObjectURL(f);
+        blobCache.set('aud_' + id, url);
+        if (await idb('file_' + id, f) === null) showToast('Мало места: файл доступен только до перезапуска');
+        const dur = await readDuration(url);
+
+        let coverType = 'animated', coverId = 'liquid_glass';
+        if (id3.picBlob) {
+          blobCache.set('emb_' + id, URL.createObjectURL(id3.picBlob));
+          const embData = await compressImageFile(id3.picBlob, 360, 0.82);
+          if (embData) { blobCache.set('emb_data_' + id, embData); await idb('cov_' + id, embData); }
+          coverType = 'embedded'; coverId = null;
+        }
+
+        if (old) state.tracks = state.tracks.filter(t => t !== old);
+        state.tracks.unshift({
+          id, added: Date.now() / 1000, fileKey: key, title, artist, album: id3.album || 'Локальные',
+          duration: dur, isDemo: false, coverType, coverId, coverCfg: { ...DEFAULT_COVER_CFG }
+        });
+        added++;
+      }
+
+      tidyLibrary();
+      saveState();
+      closeSheets();
+      renderTrackList();
+      showToast(added ? `Добавлено треков: ${added}` : 'Все треки уже в списке');
+    }
+
+    // Приём треков от нативного Android-сканера
+    window.onAndroidScanResult = function(jsonStr) {
+      try {
+        const arr = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
+        if (!Array.isArray(arr) || !arr.length) {
+          showToast('На устройстве не найдено аудиофайлов');
+          return;
+        }
+        let added = 0;
+        arr.forEach((item, idx) => {
+          const id = item.id || ('and_' + Date.now() + '_' + idx);
+          if (hidden.has(item.audioUrl)) return;
+          const old = state.tracks.find(t => t.id === id || (item.audioUrl && t.audioUrl === item.audioUrl));
+          if (old) {
+            old.added = item.added || old.added;
+            if (item.coverDataUrl) {
+              old.coverUrl = item.coverDataUrl;
+              if (!old.userCover && old.coverType !== 'custom') old.coverType = 'url';
+            }
+            return;
+          }
+          state.tracks.unshift({
+            id, added: item.added || 0,
+            title: item.title || 'Без названия',
+            artist: item.artist || 'Неизвестный исполнитель',
+            album: item.album || 'Android',
+            duration: Number(item.duration) || 0,
+            isDemo: false,
+            audioUrl: item.audioUrl || '',
+            coverType: (item.coverDataUrl || item.coverUrl) ? 'url' : 'animated',
+            coverUrl: item.coverDataUrl || item.coverUrl || '',
+            coverId: (item.coverDataUrl || item.coverUrl) ? null : 'liquid_glass',
+            coverCfg: { ...DEFAULT_COVER_CFG }
+          });
+          added++;
+        });
+        tidyLibrary();
+        saveState();
+        closeSheets();
+        renderTrackList();
+        showToast(added ? `Найдено треков: ${added}` : 'Новых треков не найдено');
+      } catch {
+        showToast('Ошибка обработки списка Android');
+      }
+    };
+
+    /* =========================================================================
+       14. ШТОРКИ, ЭКВАЛАЙЗЕР, ТАЙМЕР И ОБРАБОТЧИКИ
+       ========================================================================= */
+    function openSheet(id) {
+      $(id).classList.add('open');
+      pushNavHistory();
+    }
+    function closeSheets() {
+      document.querySelectorAll('.sheet-overlay').forEach(el => el.classList.remove('open'));
+    }
+    function openDialog(html) {
+      $('dialogBody').innerHTML = html;
+      openSheet('sheetDialog');
+    }
+
+    function openTrackMenu(trackId, playlistId = null) {
+      const t = getTrack(trackId);
+      if (!t) return;
+      state.menuTrackId = trackId;
+      state.menuFromPlaylistId = playlistId;
+      $('menuTitle').textContent = t.title;
+      $('menuArtist').textContent = t.artist;
+      $('mRemoveFromPl').classList.toggle('hidden', !playlistId);
+      openSheet('sheetTrackMenu');
+    }
+
+    function switchTab(tabName, pushHist = true) {
+      state.tab = tabName;
+      const idx = tabName === 'library' ? 0 : (tabName === 'playlists' ? 1 : 2);
+      $('navIndicator').style.transform = `translateX(${idx * 100}%)`;
+      document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+      $('tab-' + tabName).classList.add('active');
+      document.querySelectorAll('.nav-btn').forEach(n => n.classList.toggle('active', n.dataset.tab === tabName));
+      if (pushHist && tabName !== 'library') pushNavHistory();
+      if (tabName === 'library') renderTrackList();
+      if (tabName === 'playlists') renderPlaylistsTab();
+      if (tabName === 'covers') renderCoversTab();
+    }
+
+    function setLibFilter(filter, pushHist = true) {
+      state.libFilter = filter;
+      $('segAll').classList.toggle('active', filter === 'all');
+      $('segFav').classList.toggle('active', filter === 'fav');
+      $('segIndicator').style.transform = filter === 'all' ? 'translateX(0%)' : 'translateX(100%)';
+      if (pushHist && filter === 'fav') pushNavHistory();
+      renderTrackList();
+    }
+
+    function renderEq() {
+      const box = $('eqPresets');
+      box.innerHTML = '';
+      EQ_PRESETS.forEach(p => {
+        const b = document.createElement('button');
+        b.className = `chip-btn glass tactile ${state.eqPreset === p.id ? 'active' : ''}`;
+        b.textContent = p.name;
+        b.addEventListener('click', () => {
+          state.eqPreset = p.id; state.eqGains = [...p.gains];
+          applyEq(); renderEq(); saveState();
+        });
+        box.appendChild(b);
+      });
+      state.eqGains.forEach((g, i) => {
+        const sl = document.querySelector(`.eq-vert[data-b="${i}"]`);
+        if (sl) sl.value = g;
+        $('eqV' + i).textContent = `${g > 0 ? '+' : ''}${g}`;
+      });
+    }
+
+    // Привязка всех событий (строго по одному разу)
+    document.querySelectorAll('.sheet-overlay').forEach(ov => {
+      ov.addEventListener('click', (e) => { if (e.target === ov) closeSheets(); });
+    });
+    document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeSheets));
+
+    document.querySelectorAll('.nav-btn').forEach(btn => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab, true));
+    });
+
+    $('segAll').addEventListener('click', () => setLibFilter('all', false));
+    $('segFav').addEventListener('click', () => setLibFilter('fav', true));
+
+    $('btnSearchToggle').addEventListener('click', () => {
+      state.searchOpen = !state.searchOpen;
+      $('searchDrawer').classList.toggle('open', state.searchOpen);
+      $('btnSearchToggle').classList.toggle('active', state.searchOpen);
+      if (state.searchOpen) $('searchInput').focus();
+    });
+    $('searchInput').addEventListener('input', (e) => {
+      state.searchQuery = e.target.value;
+      $('btnClearSearch').classList.toggle('visible', !!state.searchQuery);
+      renderTrackList();
+    });
+    $('btnClearSearch').addEventListener('click', () => {
+      state.searchQuery = ''; $('searchInput').value = '';
+      $('btnClearSearch').classList.remove('visible');
+      renderTrackList();
+    });
+
+    // Импорт музыки (Пункт 2)
+    $('btnFolderImport').addEventListener('click', () => openSheet('sheetImport'));
+    $('btnPickFolder').addEventListener('click', async () => {
+      if (window.AndroidFolderScanner?.pickFolder) {
+        window.AndroidFolderScanner.pickFolder();
+        return;
+      }
+      if (typeof window.showDirectoryPicker === 'function') {
+        try {
+          const dir = await window.showDirectoryPicker({ mode: 'read' });
+          const out = [];
+          const walk = async (h) => {
+            for await (const e of h.values()) {
+              if (e.kind === 'file' && AUDIO_RE.test(e.name)) out.push(await e.getFile());
+              else if (e.kind === 'directory') await walk(e);
+            }
+          };
+          await walk(dir);
+          await ingestAudioFiles(out);
+          return;
+        } catch (err) { if (err?.name === 'AbortError') return; }
+      }
+      $('folderInput').click();
+    });
+    $('btnScanAllMusic').addEventListener('click', () => {
+      if (window.AndroidFolderScanner?.scanAllMusic) {
+        window.AndroidFolderScanner.scanAllMusic();
+      } else {
+        showToast('В Android APK эта кнопка сканирует всю музыку через MediaStore');
+      }
+    });
+    $('btnPickFilesManual').addEventListener('click', () => $('audioFilesInput').click());
+    $('btnClearDemos').addEventListener('click', () => {
+      const real = state.tracks.filter(t => !t.isDemo);
+      if (!real.length) { showToast('Сначала добавь хотя бы 1 свой трек'); return; }
+      state.tracks = real;
+      state.queue = state.tracks.map(t => t.id);
+      state.queueIdx = 0;
+      saveState(); closeSheets(); loadTrack(false);
+      showToast('Демо-треки удалены');
+    });
+    $('folderInput').addEventListener('change', (e) => { if (e.target.files?.length) ingestAudioFiles(e.target.files); e.target.value = ''; });
+    $('audioFilesInput').addEventListener('change', (e) => { if (e.target.files?.length) ingestAudioFiles(e.target.files); e.target.value = ''; });
+
+    // Загрузка своей картинки обложки (для трека)
+    $('coverImageInput').addEventListener('change', async (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = '';
+      if (!f) return;
+      const dataUrl = await compressImageFile(f, 420, 0.84);
+      if (!dataUrl) { showToast('Не удалось загрузить изображение'); return; }
+      const id = 'usr_' + Date.now();
+      state.customCovers.unshift({ id, name: f.name.replace(/\.[^/.]+$/, '').slice(0, 14) || 'Моё фото', dataUrl });
+      const cur = $('sheetCoverEditor').classList.contains('open') ? editorTrack() : currentTrack();
+      if (cur) { cur.coverType = 'custom'; cur.coverId = id; cur.userCover = true; }
+      saveState();
+      updateAmbient(currentTrack());
+      syncCoversDOM();
+      refreshActiveViews();
+      closeSheets();
+      renderCoversTab();
+      syncMediaSessionAndBridge(true, 'cover');
+      showToast('Своя обложка применена');
+    });
+
+    // Загрузка своей картинки обложки (для плейлиста из галереи)
+    $('playlistCoverInput').addEventListener('change', async (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = '';
+      const plId = state.pendingPlaylistCoverId;
+      state.pendingPlaylistCoverId = null;
+      if (!f || !plId) return;
+      const pl = state.playlists.find(p => p.id === plId);
+      if (!pl) return;
+      const dataUrl = await compressImageFile(f, 420, 0.84);
+      if (!dataUrl) { showToast('Не удалось загрузить изображение'); return; }
+      const id = 'usr_' + Date.now();
+      state.customCovers.unshift({ id, name: f.name.replace(/\.[^/.]+$/, '').slice(0, 14) || 'Обложка', dataUrl });
+      pl.cover = { type: 'custom', customId: id, dataUrl };
+      saveState();
+      closeSheets();
+      renderPlaylistsTab();
+      showToast('Обложка плейлиста установлена');
+    });
+
+    // Мини-плеер и полноэкранный плеер
+    $('miniPlayer').addEventListener('click', (e) => {
+      if (e.target.closest('.mini-controls')) return;
+      $('fullPlayer').classList.add('open');
+      pushNavHistory();
+      setTimeout(resizeWavyCanvas, 60);
+    });
+    $('btnClosePlayer').addEventListener('click', () => $('fullPlayer').classList.remove('open'));
+    $('btnMiniPrev').addEventListener('click', prevTrack);
+    $('btnMiniPlay').addEventListener('click', togglePlay);
+    $('btnMiniNext').addEventListener('click', nextTrack);
+    $('btnFpPlay').addEventListener('click', togglePlay);
+    $('btnNext').addEventListener('click', nextTrack);
+    $('btnPrev').addEventListener('click', prevTrack);
+    $('btnFpFav').addEventListener('click', () => { const t = currentTrack(); if (t) toggleFavorite(t.id); });
+    $('btnFpCoverEdit').addEventListener('click', () => openCoverEditor());
+    $('btnFpMenu').addEventListener('click', () => { const t = currentTrack(); if (t) openTrackMenu(t.id, null); });
+    $('btnOpenCoverEditorTop').addEventListener('click', () => openCoverEditor(state.selectedCoverPreset));
+
+    $('btnShuffle').addEventListener('click', () => {
+      state.shuffle = !state.shuffle;
+      $('btnShuffle').classList.toggle('active', state.shuffle);
+      showToast(state.shuffle ? 'Перемешивание вкл.' : 'Перемешивание выкл.');
+    });
+    $('btnRepeat').addEventListener('click', () => {
+      state.repeat = (state.repeat + 1) % 3;
+      $('btnRepeat').classList.toggle('active', state.repeat > 0);
+      $('repeatOneBadge').classList.toggle('show', state.repeat === 2);
+      showToast(state.repeat === 0 ? 'Повтор выкл.' : state.repeat === 1 ? 'Повтор всех' : 'Повтор одного');
+    });
+
+    // Эквалайзер, таймер, скорость
+    const openEqSheet = () => { renderEq(); openSheet('sheetEq'); };
+    $('btnTopEq').addEventListener('click', openEqSheet);
+    $('btnOpenEq').addEventListener('click', openEqSheet);
+    $('btnTopTimer').addEventListener('click', () => openSheet('sheetTimer'));
+    $('btnOpenTimer').addEventListener('click', () => openSheet('sheetTimer'));
+
+    const speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
+    $('btnSpeed').addEventListener('click', () => {
+      state.speed = speeds[(speeds.indexOf(state.speed) + 1) % speeds.length];
+      $('speedLabel').textContent = `${state.speed}x`;
+      audio.playbackRate = state.speed;
+      const t = currentTrack();
+      if (state.isPlaying && t?.isDemo) startDemo(t.synth || 'indie');
+      syncMediaSessionAndBridge(true, 'speed');
+      showToast(`Скорость: ${state.speed}x`);
+    });
+
+    document.querySelectorAll('.eq-vert').forEach(sl => {
+      sl.addEventListener('input', (e) => {
+        state.eqGains[Number(e.target.dataset.b)] = Number(e.target.value);
+        state.eqPreset = 'custom';
+        applyEq(); renderEq(); saveState();
+      });
+    });
+
+    document.querySelectorAll('#sheetTimer [data-min]').forEach(b => {
+      b.addEventListener('click', () => {
+        const m = Number(b.dataset.min);
+        state.sleepEnd = m > 0 ? Date.now() + m * 60000 : null;
+        $('timerLabel').textContent = m > 0 ? `${m}м` : 'Таймер';
+        $('timerStatus').textContent = m > 0 ? `Через ${m} мин` : 'Выключен';
+        showToast(m > 0 ? `Таймер сна: ${m} мин` : 'Таймер выключен');
+        closeSheets();
+      });
+    });
+    setInterval(() => {
+      if (!state.sleepEnd) return;
+      const rem = Math.ceil((state.sleepEnd - Date.now()) / 1000);
+      if (rem <= 0) {
+        state.sleepEnd = null;
+        $('timerLabel').textContent = 'Таймер';
+        $('timerStatus').textContent = 'Выключен';
+        pauseNow();
+        showToast('Таймер сна: пауза');
+      } else {
+        const m = Math.floor(rem / 60), s = rem % 60;
+        $('timerLabel').textContent = `${m}:${s < 10 ? '0' : ''}${s}`;
+        $('timerStatus').textContent = `Осталось ${m} мин ${s} сек`;
+      }
+    }, 1000);
+
+    // Плейлисты: создание и добавление
+    function openCreatePlaylistDialog(initTrackId = null) {
+      let draftCover = createRandomPlaylistCover();
+      openDialog(`
+        <h3 class="sheet-title" style="margin-bottom:12px;">Новый плейлист</h3>
+        <div class="pl-create-preview-row">
+          <div class="pl-create-preview-box">
+            <img id="plDraftCoverImg" src="${getPlaylistCoverUrl({ cover: draftCover })}" alt="" />
+          </div>
+          <div style="flex:1; min-width:0;">
+            <div style="font-size:12px; color:var(--text-sub); margin-bottom:6px;">Случайная обложка (можно сменить позже)</div>
+            <button id="btnRerollPlCover" class="chip-btn glass tactile" type="button">Другая обложка</button>
+          </div>
+        </div>
+        <input id="plNameIn" type="text" class="text-input" placeholder="Название плейлиста" style="margin-bottom:12px;" />
+        <button id="btnCreatePlOk" class="btn-primary tactile">Создать</button>
+      `);
+      $('btnRerollPlCover').addEventListener('click', () => {
+        draftCover = createRandomPlaylistCover();
+        $('plDraftCoverImg').src = getPlaylistCoverUrl({ cover: draftCover });
+      });
+      $('btnCreatePlOk').addEventListener('click', () => {
+        const n = $('plNameIn').value.trim();
+        if (!n) return;
+        state.playlists.push({
+          id: 'pl_' + Date.now(),
+          name: n,
+          trackIds: initTrackId ? [initTrackId] : [],
+          cover: draftCover
+        });
+        saveState(); closeSheets(); renderPlaylistsTab(); showToast(`Плейлист «${n}» создан`);
+      });
+    }
+    $('btnNewPlaylist').addEventListener('click', () => openCreatePlaylistDialog(null));
+
+    function openAddToPlaylistDialog(trackId) {
+      const rows = state.playlists.length
+        ? state.playlists.map(p => `<button class="menu-row glass add-pl-pick" data-pid="${p.id}" style="margin-bottom:6px; justify-content:space-between;"><span>${esc(p.name)}</span><span style="color:var(--text-sub); font-size:12px;">${p.trackIds.length}</span></button>`).join('')
+        : `<div class="empty-state" style="padding:16px;">Нет плейлистов</div>`;
+      openDialog(`<h3 class="sheet-title" style="margin-bottom:12px;">Добавить в плейлист</h3>${rows}<button id="btnQuickPl" class="btn-primary tactile" style="margin-top:8px;">+ Новый плейлист</button>`);
+      document.querySelectorAll('.add-pl-pick').forEach(b => b.addEventListener('click', () => {
+        const pl = state.playlists.find(p => p.id === b.dataset.pid);
+        if (pl && !pl.trackIds.includes(trackId)) { pl.trackIds.push(trackId); saveState(); showToast(`Добавлено в «${pl.name}»`); }
+        else showToast('Уже в плейлисте');
+        closeSheets();
+      }));
+      $('btnQuickPl').addEventListener('click', () => openCreatePlaylistDialog(trackId));
+    }
+    $('btnFpAddPl').addEventListener('click', () => { const t = currentTrack(); if (t) openAddToPlaylistDialog(t.id); });
+
+    // Меню трека
+    $('mEditCover').addEventListener('click', () => { closeSheets(); openCoverEditor(undefined, state.menuTrackId); });
+    $('mAddPlaylist').addEventListener('click', () => { const id = state.menuTrackId; closeSheets(); openAddToPlaylistDialog(id); });
+    $('mRemoveFromPl').addEventListener('click', () => {
+      const pl = state.playlists.find(p => p.id === state.menuFromPlaylistId);
+      if (pl) {
+        pl.trackIds = pl.trackIds.filter(x => x !== state.menuTrackId);
+        saveState(); closeSheets(); renderPlaylistsTab(); showToast('Убрано из плейлиста');
+      }
+    });
+
+
+    // Редактор обложки слайдеры и применение
+    $('edFreq').addEventListener('input', (e) => { state.editorDraft.freq = Number(e.target.value); $('edFreqVal').textContent = `${state.editorDraft.freq.toFixed(1)}x`; });
+    $('edAmp').addEventListener('input', (e) => { state.editorDraft.amp = Number(e.target.value); $('edAmpVal').textContent = `${Math.round(state.editorDraft.amp * 100)}%`; });
+    $('edThick').addEventListener('input', (e) => { state.editorDraft.thick = Number(e.target.value); $('edThickVal').textContent = `${state.editorDraft.thick.toFixed(1)}px`; });
+    $('edSpeed').addEventListener('input', (e) => { state.editorDraft.speed = Number(e.target.value); $('edSpeedVal').textContent = `${state.editorDraft.speed.toFixed(1)}x`; });
+    $('edGlow').addEventListener('input', (e) => { state.editorDraft.glow = Number(e.target.value); $('edGlowVal').textContent = `${Math.round(state.editorDraft.glow * 100)}%`; });
+
+    $('btnEdApplyTrack').addEventListener('click', () => {
+      const cur = editorTrack();
+      if (!cur) return;
+      cur.coverType = 'animated';
+      cur.coverId = state.editorPresetId;
+      cur.coverCfg = { ...state.editorDraft };
+      cur.userCover = true;
+      thumbCache.clear();
+      notifArtCache.clear();
+      saveState(); closeSheets(); updateAmbient(currentTrack()); syncCoversDOM(); refreshActiveViews(); syncMediaSessionAndBridge(true, 'cover');
+      showToast('Обложка применена к треку');
+    });
+    $('btnEdApplyAll').addEventListener('click', () => {
+      state.tracks.forEach(t => {
+        t.coverType = 'animated';
+        t.coverId = state.editorPresetId;
+        t.coverCfg = { ...state.editorDraft };
+      });
+      thumbCache.clear();
+      notifArtCache.clear();
+      saveState(); closeSheets(); updateAmbient(currentTrack()); syncCoversDOM(); refreshActiveViews(); syncMediaSessionAndBridge(true, 'cover');
+      showToast('Обложка применена ко всем трекам');
+    });
+
+    audio.addEventListener('ended', onTrackEnd);
+    audio.addEventListener('loadedmetadata', () => {
+      const t = currentTrack();
+      if (t && !t.isDemo && isFinite(audio.duration) && audio.duration > 0) {
+        $('durTime').textContent = fmtTime(audio.duration);
+        syncMediaSessionAndBridge(true, 'loadedmetadata');
+      }
+    });
+    audio.addEventListener('playing', () => {
+      if (!isSwitchingTrack) syncMediaSessionAndBridge(true, 'playing');
+    });
+    audio.addEventListener('seeked', () => {
+      if (!isSwitchingTrack) syncMediaSessionAndBridge(true, 'seeked');
+    });
+    window.addEventListener('resize', resizeWavyCanvas);
+
+    /* =========================================================================
+       15. ГЛАВНЫЙ ЦИКЛ АНИМАЦИИ (60 FPS)
+       ========================================================================= */
+    const fpCtx = $('fpCanvas').getContext('2d');
+    const miniCtx = $('miniCanvas').getContext('2d');
+    const edCtx = $('editorCanvas').getContext('2d');
+
+    let smoothBass = 0, smoothAmp = 0.28, animTime = 0, lastNow = performance.now();
+
+    let scrollAt = -1000, skipFrame = false;
+    document.addEventListener('scroll', () => { scrollAt = performance.now(); }, { capture: true, passive: true });
+
+    function loop(now) {
+      const dt = Math.min((now - lastNow) / 1000, 0.05);
+      lastNow = now;
+      animTime += dt;
+      const cur = currentTrack();
+
+      if (state.isPlaying && cur?.isDemo) {
+        state.demoTime += dt * state.speed;
+        if (state.demoTime >= cur.duration) onTrackEnd();
+      }
+
+      const dur = getTrackDuration();
+      const curT = getTrackCurrentTime();
+      const progress = state.isScrubbing ? state.scrubRatio : (dur > 0 ? Math.min(1, curT / dur) : 0);
+
+      if (!state.isScrubbing) {
+        $('curTime').textContent = fmtTime(curT);
+        $('miniProgress').style.width = `${(progress * 100).toFixed(2)}%`;
+      }
+
+      // во время прокрутки рисуем через кадр
+      if (performance.now() - scrollAt < 150 && (skipFrame = !skipFrame)) { requestAnimationFrame(loop); return; }
+
+      let rawBass = 0;
+      if (state.isPlaying && analyser && freqBins) {
+        analyser.getByteFrequencyData(freqBins);
+        let sum = 0;
+        for (let i = 0; i < 12; i++) sum += freqBins[i];
+        rawBass = sum / (12 * 255);
+      }
+      if (state.isPlaying && cur?.isDemo) {
+        simBass *= Math.exp(-5.5 * dt);
+        rawBass = Math.max(rawBass, simBass * 0.72);
+      }
+
+      smoothBass += (rawBass - smoothBass) * (1 - Math.exp(-6.0 * dt));
+      const targetAmp = state.isPlaying ? (0.88 + smoothBass * 0.35) : 0.28;
+      smoothAmp += (targetAmp - smoothAmp) * (1 - Math.exp(-4.2 * dt));
+
+      const isCurAnim = cur && cur.coverType === 'animated';
+      const fpOpen = $('fullPlayer').classList.contains('open');
+
+      if (fpOpen) {
+        drawWavySeekbar(animTime, smoothBass, progress);
+        if (isCurAnim) drawAnimCover(fpCtx, 320, 320, cur.coverId || 'am_wave', animTime, smoothBass, false, cur.coverCfg, smoothAmp);
+      } else {
+        if (isCurAnim) drawAnimCover(miniCtx, 88, 88, cur.coverId || 'am_wave', animTime, smoothBass, true, cur.coverCfg, smoothAmp);
+        if (activeListCanvas && isCurAnim && state.isPlaying) {
+          drawAnimCover(activeListCanvas.getContext('2d'), 100, 100, cur.coverId || 'am_wave', animTime, smoothBass, true, cur.coverCfg, smoothAmp);
+        }
+      }
+
+      if ($('sheetCoverEditor').classList.contains('open')) {
+        drawAnimCover(edCtx, 220, 220, state.editorPresetId, animTime, 0.25 + 0.16 * Math.sin(animTime * 2.2), false, state.editorDraft, 0.95);
+      }
+
+      requestAnimationFrame(loop);
+    }
+
+    /* =========================================================================
+       16. ЗАПУСК
+       ========================================================================= */
+    /* === Библиотека: сортировка, чистка названий, удаление === */
+    state.upNext = [];
+    const readJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+    const writeJson = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+    const hidden = new Set(readJson('arctic_hidden', []));
+    let sortMode = readJson('arctic_sort', 0);
+    const SORTS = ['Сначала новые', 'По названию', 'По исполнителю'];
+
+    function sortTracks(list) {
+      if (sortMode === 0) return list.sort((a, b) => (b.added || 0) - (a.added || 0));
+      const k = sortMode === 1 ? 'title' : 'artist';
+      return list.sort((a, b) => String(a[k]).localeCompare(String(b[k]), 'ru'));
+    }
+    function sortChip() {
+      const b = document.createElement('button');
+      b.className = 'sort-chip glass tactile';
+      b.textContent = '⇅ ' + SORTS[sortMode];
+      b.onclick = () => { sortMode = (sortMode + 1) % SORTS.length; writeJson('arctic_sort', sortMode); renderTrackList(); };
+      return b;
+    }
+    const trk = (n) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? 'трек' : n % 10 > 1 && n % 10 < 5 && (n % 100 < 12 || n % 100 > 14) ? 'трека' : 'треков'}`;
+
+    const cleanName = (v) => String(v || '')
+      .replace(/\s*[([{][^)\]}]*(\.(pro|ru|com|net|org|me|cc|info|kz|su|fm|biz)\b|official\s*(music\s*)?(video|audio|lyric))[^)\]}]*[)\]}]/gi, '')
+      .replace(/\s+[-_|]?\s*(www\.)?[\w-]+\.(pro|ru|com|net|org|kz)$/i, '').trim() || v;
+
+    function tidyLibrary() {
+      state.tracks.forEach(t => { t.title = cleanName(t.title); t.artist = cleanName(t.artist); });
+      if (!state.tracks.some(t => !t.isDemo)) return;
+      const demo = new Set(state.tracks.filter(t => t.isDemo).map(t => t.id));
+      if (!demo.size) return;
+      state.playlists = state.playlists.filter(p => !(p.trackIds.length && p.trackIds.every(id => demo.has(id))));
+      forget(demo);
+    }
+    function forget(ids) {
+      const curGone = ids.has(currentTrack()?.id);
+      state.tracks = state.tracks.filter(t => !ids.has(t.id));
+      state.playlists.forEach(p => p.trackIds = p.trackIds.filter(id => !ids.has(id)));
+      ids.forEach(id => state.favorites.delete(id));
+      state.queue = state.queue.filter(id => !ids.has(id));
+      state.upNext = state.upNext.filter(id => !ids.has(id));
+      state.bag = null;
+      if (curGone) { if (!state.queue.length) state.queue = state.tracks.map(t => t.id); state.queueIdx = 0; loadTrack(false); }
+    }
+    function removeMissing() {
+      const bridge = window.AndroidFolderScanner;
+      if (!bridge?.findMissing) return;
+      const urls = state.tracks.filter(t => t.audioUrl).map(t => t.audioUrl);
+      try {
+        const gone = new Set(JSON.parse(bridge.findMissing(JSON.stringify(urls))));
+        // если пропало больше половины, вероятно отключена карта памяти
+        if (gone.size && gone.size <= urls.length / 2) { forget(new Set(state.tracks.filter(t => gone.has(t.audioUrl)).map(t => t.id))); saveState(); }
+      } catch {}
+    }
+
+    function addRow(label, fn) {
+      const b = document.createElement('button');
+      b.className = 'menu-row';
+      b.textContent = label;
+      b.onclick = () => { closeSheets(); fn(state.menuTrackId); };
+      $('mDeleteTrack').before(b);
+    }
+    $('mDeleteTrack').addEventListener('click', () => {
+      const t = getTrack(state.menuTrackId);
+      if (!t) return;
+      if (state.tracks.length <= 1) return showToast('Нельзя удалить последний трек');
+      closeSheets();
+      openDialog(`<h3 class="sheet-title">Убрать «${esc(t.title)}»?</h3><p class="sheet-sub" style="margin:8px 0 14px;">Файл на телефоне останется.</p><button id="delYes" class="btn-primary tactile" style="width:100%;">Убрать из библиотеки</button>`);
+      $('delYes').onclick = () => {
+        if (t.audioUrl) { hidden.add(t.audioUrl); writeJson('arctic_hidden', [...hidden]); }
+        forget(new Set([t.id])); saveState(); closeSheets(); refreshActiveViews(); showToast('Трек убран');
+      };
+    });
+    const restoreBtn = document.createElement('button');
+    restoreBtn.className = $('btnPickFilesManual').className;
+    restoreBtn.textContent = 'Вернуть убранные треки';
+    restoreBtn.onclick = () => { hidden.clear(); writeJson('arctic_hidden', []); $('btnScanAllMusic').click(); };
+    $('btnClearDemos').before(restoreBtn);
+
+    /* === Очередь === */
+    function openQueue() {
+      const rest = state.shuffle ? [...(state.bag || [])].reverse() : state.queue.slice(state.queueIdx + 1);
+      const rows = [...state.upNext, ...rest.filter(id => !state.upNext.includes(id))].slice(0, 40).map(getTrack).filter(Boolean);
+      openDialog(`<h3 class="sheet-title" style="margin-bottom:10px;">Дальше в очереди</h3><div style="max-height:55vh;overflow-y:auto;">${rows.map((t, i) => `<button class="menu-row glass q-row" data-id="${esc(t.id)}" style="margin-bottom:6px;text-align:left;">${i < state.upNext.length ? '▸ ' : ''}${esc(t.title)} · <span style="color:var(--text-sub)">${esc(t.artist)}</span></button>`).join('') || '<div class="empty-state">Очередь пуста</div>'}</div>`);
+      document.querySelectorAll('.q-row').forEach(b => b.onclick = () => {
+        state.upNext = state.upNext.filter(id => id !== b.dataset.id);
+        state.upNext.unshift(b.dataset.id);
+        closeSheets(); nextTrack();
+      });
+    }
+    addRow('Играть следующей', id => { state.upNext.unshift(id); showToast('Сыграет следующей'); });
+    addRow('Очередь', openQueue);
+    $('fpContext').parentElement.addEventListener('click', openQueue);
+
+    /* === Текст песни (.lrc) === */
+    const lrcInput = document.createElement('input');
+    lrcInput.type = 'file'; lrcInput.accept = '.lrc';
+    let lrcFor = null, lrcLines = [], lrcOn = -1;
+    const lyricsBox = document.createElement('div');
+    lyricsBox.id = 'lyrics';
+    $('fpCoverWrap').appendChild(lyricsBox);
+    addRow('Добавить текст (.lrc)', id => { lrcFor = id; lrcInput.click(); });
+    lrcInput.onchange = async () => {
+      const f = lrcInput.files[0];
+      lrcInput.value = '';
+      if (!f) return;
+      const buf = await f.arrayBuffer();
+      let text;
+      try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { text = new TextDecoder('windows-1251').decode(buf); }
+      if (!/\[\d+:\d+/.test(text)) return showToast('В файле нет временных меток');
+      await idb('lrc_' + lrcFor, text);
+      showToast('Текст добавлен. Нажмите на обложку');
+    };
+    $('fpCoverWrap').addEventListener('click', async () => {
+      if (lyricsBox.style.display === 'block') { lyricsBox.style.display = 'none'; return; }
+      const text = await idb('lrc_' + currentTrack()?.id);
+      if (!text) return showToast('Добавьте текст через меню ⋮');
+      lrcLines = [];
+      text.split('\n').forEach(line => {
+        const words = line.replace(/\[[^\]]*\]/g, '').trim();
+        for (const m of line.matchAll(/\[(\d+):(\d+(\.\d+)?)\]/g)) lrcLines.push([m[1] * 60 + +m[2], words || '♪']);
+      });
+      lrcLines.sort((a, b) => a[0] - b[0]);
+      lyricsBox.innerHTML = lrcLines.map(l => `<p>${esc(l[1])}</p>`).join('');
+      lrcOn = -1;
+      lyricsBox.style.display = 'block';
+    });
+
+    /* === Плавный переход, место остановки, свайп === */
+    let savedAt = 0;
+    function saveLast() {
+      const t = currentTrack();
+      if (t && !t.isDemo) writeJson('arctic_last', { id: t.id, pos: audio.currentTime || 0, queue: state.queue, context: state.contextName });
+    }
+    audio.addEventListener('timeupdate', () => {
+      const now = audio.currentTime, left = (audio.duration || 1e9) - now;
+      audio.volume = Math.max(0.05, Math.min(1, (now + 0.3) / 2, left / 3));
+      if (Date.now() - savedAt > 4000) { savedAt = Date.now(); saveLast(); }
+      if (lyricsBox.style.display !== 'block') return;
+      let i = lrcLines.findIndex(l => l[0] > now) - 1;
+      if (i === -2) i = lrcLines.length - 1;
+      if (i === lrcOn) return;
+      lyricsBox.children[lrcOn]?.classList.remove('on');
+      lrcOn = i;
+      const el = lyricsBox.children[i];
+      if (el) { el.classList.add('on'); lyricsBox.scrollTo({ top: el.offsetTop - lyricsBox.clientHeight / 2, behavior: 'smooth' }); }
+    });
+    audio.addEventListener('emptied', () => { lyricsBox.style.display = 'none'; });
+    audio.addEventListener('pause', saveLast);
+    document.addEventListener('visibilitychange', saveLast);
+
+    function afterLoad() {
+      tidyLibrary();
+      state.queue = state.tracks.map(t => t.id);
+      removeMissing();
+      saveState();
+      const last = readJson('arctic_last', null);
+      if (!last || !getTrack(last.id)) return 0;
+      const q = (last.queue || []).filter(getTrack);
+      if (q.includes(last.id)) { state.queue = q; state.contextName = last.context || state.contextName; }
+      state.queueIdx = Math.max(0, state.queue.indexOf(last.id));
+      return last.pos || 0;
+    }
+    function resumeAt(pos) {
+      if (pos > 1) audio.addEventListener('loadedmetadata', () => { audio.currentTime = pos; }, { once: true });
+    }
+
+    let sx = null, sy = 0, swiped = false;
+    const mini = $('miniPlayer');
+    mini.addEventListener('touchstart', e => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; swiped = false; mini.style.transition = 'none'; }, { passive: true });
+    mini.addEventListener('touchmove', e => {
+      const dx = e.touches[0].clientX - sx;
+      if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(e.touches[0].clientY - sy)) { swiped = true; mini.style.translate = dx * 0.5 + 'px'; }
+    }, { passive: true });
+    mini.addEventListener('touchend', e => {
+      const dx = e.changedTouches[0].clientX - sx;
+      mini.style.transition = 'translate .25s ease'; mini.style.translate = '0px';
+      if (!swiped || Math.abs(dx) < 70) return;
+      if (dx < 0) nextTrack();
+      else { state.queueIdx = (state.queueIdx - 1 + state.queue.length) % state.queue.length; loadTrack(true); }
+    });
+    mini.addEventListener('click', e => { if (swiped) { e.stopImmediatePropagation(); swiped = false; } }, true);
+
+    window.onload = async () => {
+      loadState();
+      await restoreFiles();
+      try {
+        if (!localStorage.getItem('arctic_glass')) {
+          state.tracks.forEach(t => { if (!t.isDemo && t.coverType === 'animated' && t.coverId === 'am_wave') t.coverId = 'liquid_glass'; });
+          saveState();
+          localStorage.setItem('arctic_glass', '1');
+        }
+      } catch {}
+      setupMediaSessionHandlers();
+      state.queue = state.tracks.map(t => t.id);
+      state.queueIdx = 0;
+      const pos = afterLoad();
+      loadTrack(false);
+      resumeAt(pos);
+      resizeWavyCanvas();
+      requestAnimationFrame(loop);
+    };
+  })();
+  </script>
+</body>
+</html>
