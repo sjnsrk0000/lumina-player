@@ -1176,6 +1176,13 @@
     #lyrics { position: absolute; inset: 0; z-index: 3; overflow-y: auto; padding: 45% 16px; border-radius: inherit; background: rgba(0,0,0,.78); text-align: center; display: none; }
     #lyrics p { margin: 10px 0; font-size: 17px; font-weight: 700; color: rgba(255,255,255,.38); transition: color .3s, transform .3s; }
     #lyrics p.on { color: #fff; transform: scale(1.08); }
+    .track-card { -webkit-user-select: none; user-select: none; }
+    .track-card.picked { border-color: #fff; background-color: rgba(255,255,255,.18); }
+    .sel-bar { position: fixed; left: 8px; right: 8px; z-index: 60; display: none; gap: 6px; align-items: center; padding: 10px; border-radius: 20px; background: #18181b; border: 1px solid rgba(255,255,255,.14); }
+    .sel-bar.on { display: flex; }
+    .sel-bar button { flex: 1; padding: 10px 2px; color: #fff; font-size: 11px; font-weight: 600; }
+    #selTop { top: calc(8px + env(safe-area-inset-top)); } #selBottom { bottom: calc(8px + env(safe-area-inset-bottom)); }
+    .edit-in { width: 100%; margin: 6px 0; padding: 12px; border-radius: 12px; background: #27272a; border: 1px solid #3f3f46; color: #fff; font-size: 15px; }
   </style>
 </head>
 <body>
@@ -1667,7 +1674,12 @@
       { id: 'neon_pulse',   name: 'Пульс неона' },
       { id: 'star_dust',    name: 'Звёздная пыль' },
       { id: 'liquid_glass', name: 'Жидкое стекло' },
-      { id: 'vinyl_rhythm', name: 'Виниловый ритм' }
+      { id: 'vinyl_rhythm', name: 'Виниловый ритм' },
+      { id: 'aurora', name: 'Северное сияние' },
+      { id: 'synthwave', name: 'Неоновый закат' },
+      { id: 'galaxy', name: 'Галактика' },
+      { id: 'night_rain', name: 'Ночной дождь' },
+      { id: 'cassette', name: 'Кассета' }
     ];
 
     const DEMO_TRACKS = [
@@ -2209,6 +2221,7 @@
     }
 
     window.handleAndroidBack = function() {
+      if (selected && !document.querySelector('.sheet-overlay.open')) { endSelect(); return true; }
       // 1) Любая открытая шторка / модалка
       const openSheets = document.querySelectorAll('.sheet-overlay.open');
       if (openSheets.length > 0) {
@@ -2257,7 +2270,130 @@
       sz: 0.8 + Math.random() * 1.5
     }));
 
+    const rnd = (i) => { const v = Math.sin(i * 12.9898) * 43758.5453; return v - Math.floor(v); };
+    function stars(c, w, h, t, n, maxY = 1) {
+      c.fillStyle = '#fff';
+      for (let i = 0; i < n; i++) {
+        c.globalAlpha = 0.2 + 0.7 * Math.abs(Math.sin(t * (0.6 + rnd(i + 3)) + i));
+        c.beginPath(); c.arc(rnd(i) * w, rnd(i + 50) * h * maxY, w * (0.003 + rnd(i + 9) * 0.005), 0, 7); c.fill();
+      }
+      c.globalAlpha = 1;
+    }
+    const fillBg = (c, w, h, stops) => {
+      const g = c.createLinearGradient(0, 0, 0, h);
+      stops.forEach((s, i) => g.addColorStop(i / (stops.length - 1), s));
+      c.fillStyle = g; c.fillRect(0, 0, w, h);
+    };
+    const EXTRA_COVERS = {
+      aurora(c, w, h, t, bass) {
+        fillBg(c, w, h, ['#020617', '#07203a']);
+        stars(c, w, h, t, 30, 0.7);
+        c.globalCompositeOperation = 'lighter';
+        ['52,211,153', '56,189,248', '167,139,250'].forEach((rgb, k) => {
+          for (let i = 0; i < 36; i++) {
+            const x = i / 36 * w, y = h * (0.3 + k * 0.08) + Math.sin(i * 0.22 + t * 0.7 + k * 2) * h * 0.1;
+            const len = h * (0.22 + bass * 0.15 + 0.08 * Math.sin(i * 0.6 - t + k));
+            const g = c.createLinearGradient(0, y - len, 0, y + h * 0.05);
+            g.addColorStop(0, `rgba(${rgb},0)`); g.addColorStop(0.8, `rgba(${rgb},.3)`); g.addColorStop(1, `rgba(${rgb},0)`);
+            c.fillStyle = g; c.fillRect(x, y - len, w / 36 + 1, len + h * 0.05);
+          }
+        });
+        c.globalCompositeOperation = 'source-over';
+        c.fillStyle = '#01030a'; c.beginPath(); c.moveTo(0, h);
+        [0.78, 0.66, 0.8, 0.7, 0.85, 0.74].forEach((v, i) => c.lineTo(i * w / 5, v * h));
+        c.lineTo(w, h); c.fill();
+      },
+      synthwave(c, w, h, t, bass) {
+        fillBg(c, w, h, ['#12032b', '#5b125e', '#0b0218']);
+        stars(c, w, h, t, 20, 0.35);
+        const hz = h * 0.62, r = w * (0.24 + bass * 0.03);
+        const g = c.createLinearGradient(0, hz - r * 1.5, 0, hz);
+        g.addColorStop(0, '#fde047'); g.addColorStop(1, '#ec4899');
+        c.fillStyle = g; c.beginPath(); c.arc(w / 2, hz - r * 0.5, r, 0, 7); c.fill();
+        c.fillStyle = '#4a1055';
+        for (let i = 0; i < 5; i++) c.fillRect(0, hz - r * 0.6 + i * r * 0.17, w, r * 0.02 * (i + 1));
+        c.fillStyle = '#0b0218'; c.fillRect(0, hz, w, h - hz);
+        c.strokeStyle = '#22d3ee'; c.lineWidth = Math.max(1, w * 0.004); c.beginPath();
+        for (let i = -7; i <= 7; i++) { c.moveTo(w / 2 + i * w * 0.03, hz); c.lineTo(w / 2 + i * w * 0.22, h); }
+        for (let i = 0; i < 7; i++) { const p = ((i + t * 0.8) % 7) / 7, y = hz + p * p * (h - hz); c.moveTo(0, y); c.lineTo(w, y); }
+        c.stroke();
+      },
+      galaxy(c, w, h, t, bass, col, mini) {
+        c.fillStyle = '#05030d'; c.fillRect(0, 0, w, h);
+        stars(c, w, h, t, 25);
+        const g = c.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w * (0.25 + bass * 0.1));
+        g.addColorStop(0, '#fff'); g.addColorStop(0.2, col + 'aa'); g.addColorStop(1, 'transparent');
+        c.fillStyle = g; c.fillRect(0, 0, w, h);
+        const n = mini ? 90 : 420;
+        for (let i = 0; i < n; i++) {
+          const d = rnd(i), a = (i % 3) * 2.094 + d * 5 + t * (0.35 - d * 0.2) + rnd(i + 7) * 0.5;
+          c.fillStyle = i % 4 ? col : '#c4b5fd'; c.globalAlpha = 1 - d * 0.7;
+          const s = w * (0.004 + rnd(i + 2) * 0.008);
+          c.fillRect(w / 2 + Math.cos(a) * d * w * 0.46, h / 2 + Math.sin(a) * d * h * 0.3, s, s);
+        }
+      },
+      night_rain(c, w, h, t, bass, col, mini) {
+        fillBg(c, w, h, ['#060b16', '#111c30']);
+        const tones = ['#f59e0b', '#38bdf8', '#f43f5e', col];
+        for (let i = 0; i < 14; i++) {
+          c.globalAlpha = 0.14 + 0.1 * Math.sin(t + i) + bass * 0.2; c.fillStyle = tones[i % 4];
+          c.beginPath(); c.arc(rnd(i) * w, h * (0.45 + rnd(i + 20) * 0.5), w * (0.04 + rnd(i + 40) * 0.08), 0, 7); c.fill();
+        }
+        c.globalAlpha = 0.55; c.strokeStyle = '#bae6fd'; c.lineWidth = Math.max(1, w * 0.003); c.beginPath();
+        for (let i = 0; i < (mini ? 30 : 90); i++) {
+          const y = ((rnd(i + 5) + t * (0.6 + rnd(i) * 0.6)) % 1.1) * h, x = rnd(i + 11) * w * 1.1 - y * 0.08;
+          c.moveTo(x, y); c.lineTo(x - w * 0.006, y + h * 0.05);
+        }
+        c.stroke();
+      },
+      cassette(c, w, h, t, bass, col) {
+        fillBg(c, w, h, ['#1c1917', '#0c0a09']);
+        const box = (x, y, bw, bh, fill) => { c.fillStyle = fill; c.beginPath(); c.roundRect(x * w, y * h, bw * w, bh * h, w * 0.04); c.fill(); };
+        box(0.09, 0.24, 0.82, 0.52, '#3f3f46'); box(0.15, 0.29, 0.7, 0.33, '#e7e5e4');
+        c.fillStyle = col === '#ffffff' ? '#f97316' : col; c.fillRect(0.15 * w, 0.33 * h, 0.7 * w, 0.06 * h);
+        box(0.25, 0.43, 0.5, 0.15, '#18181b'); box(0.27, 0.66, 0.46, 0.1, '#27272a');
+        c.strokeStyle = '#fafaf9'; c.lineWidth = w * 0.018;
+        [0.34, 0.66].forEach(x => {
+          c.beginPath(); c.arc(x * w, 0.505 * h, w * 0.05, 0, 7); c.stroke();
+          for (let k = 0; k < 3; k++) {
+            const a = t * 2.4 + k * 2.094;
+            c.beginPath(); c.moveTo(x * w, 0.505 * h); c.lineTo(x * w + Math.cos(a) * w * 0.05, 0.505 * h + Math.sin(a) * w * 0.05); c.stroke();
+          }
+        });
+      }
+    };
+    function waveExtras(c, w, h, t, col, mini) {
+      stars(c, w, h, t, mini ? 8 : 34);
+      c.fillStyle = col; c.textAlign = 'center';
+      for (let i = 0; i < (mini ? 3 : 9); i++) {
+        const p = (rnd(i + 30) + t * 0.07 * (0.6 + rnd(i))) % 1;
+        c.globalAlpha = Math.sin(p * Math.PI) * 0.7;
+        c.font = `${w * (0.05 + rnd(i + 2) * 0.05)}px sans-serif`;
+        c.fillText(i % 2 ? '♪' : '♫', w * (0.1 + 0.8 * rnd(i + 8)) + Math.sin(t + i) * w * 0.04, h * (1 - p));
+      }
+      const g = c.createConicGradient(t * 1.1, w / 2, h / 2);
+      [[0, 'transparent'], [0.2, col], [0.4, 'transparent'], [0.5, 'transparent'], [0.7, col], [0.9, 'transparent'], [1, 'transparent']].forEach(s => g.addColorStop(...s));
+      c.strokeStyle = g;
+      [[0.09, 0.16], [0.02, 1]].forEach(([lw, a]) => {
+        c.globalAlpha = a; c.lineWidth = w * lw;
+        c.beginPath(); c.roundRect(w * 0.012, h * 0.012, w * 0.976, h * 0.976, w * 0.11); c.stroke();
+      });
+    }
     function drawAnimCover(ctx, w, h, presetId, t, bass, isMini, cfgOverride, ampFactor = 1) {
+      if (w <= 0 || h <= 0) return;
+      const cfg = { ...DEFAULT_COVER_CFG, ...(cfgOverride || {}) };
+      const col = (COVER_THEMES.find(x => x.id === cfg.theme) || COVER_THEMES[0]).hex;
+      const time = t * (cfg.speed || 1.2);
+      ctx.save();
+      if (EXTRA_COVERS[presetId]) EXTRA_COVERS[presetId](ctx, w, h, time, bass, col, isMini);
+      else {
+        drawBaseCover(ctx, w, h, presetId, t, bass, isMini, cfgOverride, ampFactor);
+        if (presetId === 'am_wave') waveExtras(ctx, w, h, time, col, isMini);
+      }
+      ctx.restore();
+    }
+
+    function drawBaseCover(ctx, w, h, presetId, t, bass, isMini, cfgOverride, ampFactor = 1) {
       if (w <= 0 || h <= 0) return;
       const cfg = { ...DEFAULT_COVER_CFG, ...(cfgOverride || {}) };
       const th = COVER_THEMES.find(x => x.id === cfg.theme) || COVER_THEMES[0];
@@ -2727,6 +2863,7 @@
 
       const card = document.createElement('div');
       card.className = `track-card glass tactile-row ${isCurrent ? 'playing' : ''}`;
+      card.dataset.id = track.id;
 
       let thumbHtml = '';
       if (isLiveAnim) {
@@ -4061,6 +4198,101 @@
       else { state.queueIdx = (state.queueIdx - 1 + state.queue.length) % state.queue.length; loadTrack(true); }
     });
     mini.addEventListener('click', e => { if (swiped) { e.stopImmediatePropagation(); swiped = false; } }, true);
+
+    /* === Выделение нескольких песен === */
+    let selected = null, holdTimer = 0, holdAt = [0, 0], held = false;
+    const list = $('trackList');
+    const bar = (id, items) => {
+      const el = document.createElement('div');
+      el.id = id; el.className = 'sel-bar';
+      items.forEach(([label, fn, key]) => { const b = document.createElement('button'); b.textContent = label; b.onclick = fn; if (key) b.id = key; el.appendChild(b); });
+      document.body.appendChild(el);
+      return el;
+    };
+    const picked = () => [...selected].filter(getTrack);
+    function paint() {
+      list.querySelectorAll('.track-card').forEach(c => c.classList.toggle('picked', !!selected?.has(c.dataset.id)));
+      selTop.classList.toggle('on', !!selected);
+      selBottom.classList.toggle('on', !!selected);
+      if (selected) $('selCount').textContent = 'Выбрано: ' + selected.size;
+    }
+    function endSelect() { selected = null; paint(); }
+    function done(msg) { saveState(); closeSheets(); endSelect(); refreshActiveViews(); showToast(msg); }
+    const need = (fn) => () => selected.size ? fn(picked()) : showToast('Ничего не выбрано');
+    const selTop = bar('selTop', [['✕', endSelect], ['', () => {}, 'selCount'], ['Выбрать все', () => {
+      const all = [...list.querySelectorAll('.track-card')].map(c => c.dataset.id);
+      selected = new Set(all.every(id => selected.has(id)) ? [] : all); paint();
+    }]]);
+    const selBottom = bar('selBottom', [
+      ['▶ Играть', need(ids => { state.queue = ids; state.queueIdx = 0; state.bag = null; endSelect(); loadTrack(true); })],
+      ['Следующими', need(ids => { state.upNext.unshift(...ids); done('Сыграют следующими'); })],
+      ['♥ Избранное', need(ids => { ids.forEach(id => state.favorites.add(id)); done('Добавлено в избранное'); })],
+      ['В плейлист', need(ids => {
+        openDialog(`<h3 class="sheet-title">В плейлист</h3><div style="max-height:40vh;overflow-y:auto;">${state.playlists.map(p => `<button class="menu-row glass pl-pick" data-id="${esc(p.id)}" style="margin-top:6px;">${esc(p.name)}</button>`).join('')}</div><input id="plNew" class="edit-in" placeholder="Новый плейлист"><button id="plMake" class="btn-primary tactile" style="width:100%;">Создать</button>`);
+        const add = (p) => { p.trackIds = [...new Set([...p.trackIds, ...ids])]; done('Добавлено в «' + p.name + '»'); };
+        document.querySelectorAll('.pl-pick').forEach(b => b.onclick = () => add(state.playlists.find(p => p.id === b.dataset.id)));
+        $('plMake').onclick = () => {
+          const name = $('plNew').value.trim();
+          if (!name) return;
+          const p = { id: 'pl_' + Date.now(), name, trackIds: [] };
+          state.playlists.push(p); add(p);
+        };
+      })],
+      ['Убрать', need(ids => {
+        if (ids.length >= state.tracks.length) return showToast('Оставьте хотя бы один трек');
+        openDialog(`<h3 class="sheet-title">Убрать: ${trk(ids.length)}?</h3><p class="sheet-sub" style="margin:8px 0 14px;">Файлы на телефоне останутся.</p><button id="selDel" class="btn-primary tactile" style="width:100%;">Убрать из библиотеки</button>`);
+        $('selDel').onclick = () => {
+          ids.forEach(id => { const u = getTrack(id).audioUrl; if (u) hidden.add(u); });
+          writeJson('arctic_hidden', [...hidden]); forget(new Set(ids)); done('Убрано');
+        };
+      })]
+    ]);
+    const cancelHold = () => clearTimeout(holdTimer);
+    list.addEventListener('pointerdown', e => {
+      const card = e.target.closest('.track-card');
+      held = false; cancelHold();
+      if (!card || selected) return;
+      holdAt = [e.clientX, e.clientY];
+      holdTimer = setTimeout(() => { held = true; selected = new Set([card.dataset.id]); navigator.vibrate?.(20); paint(); }, 450);
+    });
+    list.addEventListener('pointermove', e => { if (Math.hypot(e.clientX - holdAt[0], e.clientY - holdAt[1]) > 10) cancelHold(); });
+    ['pointerup', 'pointercancel', 'scroll'].forEach(n => list.addEventListener(n, cancelHold, true));
+    list.addEventListener('contextmenu', e => e.preventDefault());
+    list.addEventListener('click', e => {
+      if (!selected) return;
+      e.stopPropagation(); e.preventDefault();
+      if (held) { held = false; return; }
+      const id = e.target.closest('.track-card')?.dataset.id;
+      if (!id) return;
+      selected.has(id) ? selected.delete(id) : selected.add(id);
+      paint();
+    }, true);
+    new MutationObserver(paint).observe(list, { childList: true, subtree: true });
+    document.querySelectorAll('.nav-btn').forEach(b => b.addEventListener('click', endSelect));
+
+    /* === Название и исполнитель, с записью в файл === */
+    addRow('Изменить название и исполнителя', id => {
+      const t = getTrack(id);
+      if (!t) return;
+      openDialog(`<h3 class="sheet-title">Данные песни</h3><input id="edTitle" class="edit-in" value="${esc(t.title)}"><input id="edArtist" class="edit-in" value="${esc(t.artist)}"><button id="edSave" class="btn-primary tactile" style="width:100%;">Сохранить</button>`);
+      $('edSave').onclick = () => {
+        const title = $('edTitle').value.trim(), artist = $('edArtist').value.trim();
+        if (!title) return showToast('Введите название');
+        t.title = title; t.artist = artist || 'Неизвестный исполнитель';
+        saveState(); closeSheets(); refreshActiveViews(); syncCoversDOM(); syncMediaSessionAndBridge(true, 'meta');
+        const bridge = window.AndroidFolderScanner;
+        if (t.audioUrl && bridge?.writeTags) { tagFor = t.id; bridge.writeTags(t.audioUrl, t.title, t.artist); }
+        else showToast('Изменено только в приложении');
+      };
+    });
+    let tagFor = null;
+    window.onTagsWritten = (ok, message) => {
+      showToast(ok ? message : 'Изменено только в приложении. ' + message);
+      if (ok && currentTrack()?.id === tagFor) {
+        const pos = audio.currentTime;
+        loadTrack(state.isPlaying); resumeAt(pos);
+      }
+    };
 
     window.onload = async () => {
       loadState();
